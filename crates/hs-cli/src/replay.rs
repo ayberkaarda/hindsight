@@ -26,7 +26,7 @@ pub(crate) struct Info {
     recording: PathBuf,
 }
 
-fn open(path: &Path) -> Result<Recording, CliError> {
+pub(crate) fn open(path: &Path) -> Result<Recording, CliError> {
     let recording = Recording::open(path)
         .map_err(|source| CliError::Open { path: path.display().to_string(), source })?;
     if let Some(damage) = recording.damage() {
@@ -68,6 +68,11 @@ pub(crate) fn replay(options: &Replay) -> Result<(), CliError> {
     Ok(())
 }
 
+/// A recording can come from anyone, and a terminal obeys control characters.
+pub(crate) fn printable(text: &str) -> String {
+    text.chars().map(|char| if char.is_control() { char::REPLACEMENT_CHARACTER } else { char }).collect()
+}
+
 pub(crate) fn info(options: &Info) -> Result<(), CliError> {
     let recording = open(&options.recording)?;
     let meta = recording.meta();
@@ -90,7 +95,7 @@ pub(crate) fn info(options: &Info) -> Result<(), CliError> {
     }
     let mut out = io::stdout().lock();
     for (name, value) in lines {
-        writeln!(out, "{name:13} {value}").map_err(CliError::Output)?;
+        writeln!(out, "{name:13} {}", printable(&value)).map_err(CliError::Output)?;
     }
     Ok(())
 }

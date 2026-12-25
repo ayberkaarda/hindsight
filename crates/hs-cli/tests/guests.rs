@@ -171,3 +171,56 @@ fn an_existing_file_is_kept() {
     assert_eq!(fs::read(&recorded.file).unwrap(), before);
     assert_eq!(fs::read_dir(recorded.folder.path()).unwrap().count(), 1);
 }
+
+/// Follows a value back to the instruction that wrote it.
+#[test]
+fn questions_about_the_past() {
+    let folder = tempfile::tempdir().unwrap();
+    let module = folder.path().join("test.wasm");
+    let text = r#"(module
+        (memory 1) (global $g (mut i32) (i32.const 0))
+        (func $store (param $value i32) (local $twice i32)
+            (local.set $twice (i32.mul (local.get $value) (i32.const 2)))
+            (i32.store (i32.const 256) (local.get $twice)))
+        (func (export "_start") (local $i i32)
+            (loop $again
+                (call $store (local.get $i))
+                (global.set $g (local.get $i))
+                (br_if $again (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 40))))
+            unreachable))"#;
+    fs::write(&module, wat::parse_str(text).unwrap()).unwrap();
+    let file = folder.path().join("test.hsr").display().to_string();
+    run(&["record", "--output", &file, module.to_str().unwrap()], "");
+    let ask = |all: &[&str]| {
+        let answer = run(&[&[all[0], &file], &all[1..]].concat(), "");
+        let text = [answer.stdout, answer.stderr].concat();
+        String::from_utf8(text).unwrap()
+    };
+    let tick = |text: &str| text.split_whitespace().nth(1).unwrap().to_owned();
+
+    let write = ask(&["find", "--memory", "0x100:4"]);
+    assert!(write.contains("store  0x") && write.contains("i32.store"), "{write}");
+    let state = ask(&["state", "--locals", "--at", &tick(&write)]);
+    assert!(state.contains("parameter 0 = 39\n") && state.contains("local 1 = 78\n"), "{state}");
+    assert!(state.contains("#1   function 1  0x"), "{state}");
+    // The bytes before and after the write
+    let bytes = ["memory", "0x100", "4", "--at"];
+    assert!(ask(&[&bytes[..], &[&tick(&write)]].concat()).contains("4c 00 00 00"));
+    assert!(ask(&["memory", "0x100", "4"]).contains("00000100  4e 00 00 00"));
+    let local = ask(&["find", "--local", "1", "--before", &tick(&write)]);
+    assert!(local.contains("i32.mul") || local.contains("i32.shl"), "{local}");
+    let caller = ask(&["find", "--caller", "--before", &tick(&write)]);
+    assert!(caller.contains("call"), "{caller}");
+    let start = ask(&["find", "--function", "store", "--before", &tick(&write)]);
+    let earlier = ask(&["find", "--function", "store", "--before", &tick(&start)]);
+    let again = ask(&["find", "--function", "store", "--after", &tick(&earlier)]);
+    assert!(start == again && start != earlier, "{start}{earlier}{again}");
+    let global = ask(&["find", "--global", "0", "--after", "0"]);
+    assert!(global.contains("global0 = "), "{global}");
+
+    assert!(ask(&["find", "--memory", "0"]).contains("nothing was found"));
+    assert!(ask(&["find", "--local", "7:0"]).contains("does not exist"));
+    assert!(ask(&["find", "--function", "other"]).contains("no function has other"));
+    assert!(ask(&["state", "--at", "1_000_000"]).contains("the recording ends at tick"));
+    assert!(ask(&["memory", "0xffff", "2"]).contains("the memory has 0x10000 bytes"));
+}
