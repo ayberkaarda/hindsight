@@ -12,6 +12,7 @@ mod open;
 mod program;
 mod record;
 mod replay;
+mod threads;
 mod writer;
 
 pub use hash::Hash;

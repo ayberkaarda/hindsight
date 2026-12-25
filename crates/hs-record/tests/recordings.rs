@@ -322,6 +322,62 @@ fn large_states_are_restored() {
     }
 }
 
+/// A snapshot that is compressed in several frames, and files that cut the
+/// same content in other ways.
+#[test]
+fn frames_of_a_snapshot() {
+    let text = r#"(module (memory 160) (func (export "_start") (local $at i32) (local $x i64)
+        (local.set $x (i64.const 88172645463325252))
+        (loop $next
+            (local.set $x (i64.xor (local.get $x) (i64.shl (local.get $x) (i64.const 13))))
+            (local.set $x (i64.xor (local.get $x) (i64.shr_u (local.get $x) (i64.const 7))))
+            (local.set $x (i64.xor (local.get $x) (i64.shl (local.get $x) (i64.const 17))))
+            (i64.store (local.get $at) (local.get $x))
+            (br_if $next (i32.lt_u (local.tee $at (i32.add (local.get $at) (i32.const 8))) (i32.const 10485760))))))"#;
+    let limits = Limits { memory_pages: 160, ..meta().limits };
+    let folder = TempFolder(std::env::temp_dir().join(format!("hindsight-{}-frames", std::process::id())));
+    fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("test.hsr");
+    let module = wat::parse_str(text).unwrap();
+    let out = fs::File::create(&path).unwrap();
+    let meta = Meta { limits, ..meta() };
+    record(&module, &meta, &mut Numbers::default(), out, Options::default()).unwrap();
+    let recording = Recording::open(&path).unwrap();
+    assert_eq!(recording.len(), 1);
+    let restored = |recording: &Recording| {
+        let mut replay = Replay::new(recording);
+        replay.restore(0).map(|()| replay.program.machine.store.memory(0).unwrap().bytes().to_vec())
+    };
+    let mut direct = Replay::new(&recording);
+    direct.advance(recording.end()).unwrap();
+    let memory = direct.program.machine.store.memory(0).unwrap().bytes();
+    assert!(restored(&recording).unwrap() == memory);
+
+    let bytes = fs::read(&path).unwrap();
+    let borders = borders(&bytes);
+    let content = zstd::decode_all(&bytes[borders[3] + 28..borders[4]]).unwrap();
+    let head = content.len() - memory.len();
+    let compressed = |parts: &[&[u8]]| -> Vec<u8> {
+        parts.iter().flat_map(|part| zstd::encode_all(*part, 1).unwrap()).collect()
+    };
+    let answers = |content: &[u8]| {
+        fs::write(&path, with_chunk(&bytes, &borders, 3, content)).unwrap();
+        restored(&Recording::open(&path).unwrap()).ok()
+    };
+    assert!(answers(&compressed(&[&content])).unwrap() == memory);
+    let (start, end) = content.split_at(head + 700 * 4096);
+    assert!(answers(&compressed(&[start, end])).unwrap() == memory);
+    let (start, end) = content.split_at(head + 700 * 4096 + 1);
+    assert_eq!(answers(&compressed(&[start, end])), None);
+    assert_eq!(answers(&compressed(&[&content, &content])), None);
+    assert_eq!(answers(&compressed(&[start])), None);
+    assert_eq!(answers(&[&compressed(&[&content])[..], b"more"].concat()), None);
+    assert_eq!(answers(&[]), None);
+    // Every part alone is within the limit for the whole.
+    let zeros = [&start[head..], &vec![0; 7 << 20]].concat();
+    assert_eq!(answers(&compressed(&[&content, &zeros, &zeros, &zeros])), None);
+}
+
 /// Replaces the content of a chunk and corrects the checksum.
 fn with_chunk(bytes: &[u8], borders: &[usize], chunk: usize, content: &[u8]) -> Vec<u8> {
     let tag = &bytes[borders[chunk]..][..4];

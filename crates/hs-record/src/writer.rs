@@ -4,9 +4,10 @@ use std::io::{self, Write};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
-use crate::chunk::{self, Kind};
+use crate::chunk::{self, FRAME_PAGES, Kind};
 use crate::hash::Pages;
 use crate::record::RecordError;
+use crate::threads::parallel;
 use crate::{Hash, Outcome, PAGE, PageRuns, SavedState, Segment};
 
 /// Segments that may wait. If the thread is slower than the program, the
@@ -138,11 +139,15 @@ impl<W: Write> Encoder<W> {
         let state = postcard::to_stdvec(&part.state).map_err(encode)?;
         let runs = postcard::to_stdvec(&changed).map_err(encode)?;
         let lengths = [state.len(), runs.len()].map(|length| (length as u64).to_le_bytes());
-        let mut content: Vec<&[u8]> = vec![&lengths[0], &lengths[1], &state, &runs];
+        let head: [&[u8]; 4] = [&lengths[0], &lengths[1], &state, &runs];
+        let mut pages: Vec<&[u8]> = Vec::new();
         for (memory, runs) in changed.iter().enumerate() {
-            content.extend(runs.pages().map(|page| self.pages.page(memory, page)));
+            pages.extend(runs.pages().map(|page| self.pages.page(memory, page)));
         }
-        self.bytes += chunk::write_chunk(&mut self.out, Kind::Snapshot, &chunk::compress(&content)?)?;
+        let frames: Vec<_> = std::iter::once(&head[..]).chain(pages.chunks(FRAME_PAGES)).collect();
+        let frames = parallel(frames.len(), |number| chunk::compress(frames[number]));
+        let frames = frames.into_iter().collect::<io::Result<Vec<_>>>()?;
+        self.bytes += chunk::write_parts(&mut self.out, Kind::Snapshot, &frames)?;
         let segment = Segment {
             start: part.start,
             end: part.state.machine.tick,

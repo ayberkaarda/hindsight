@@ -32,7 +32,7 @@ Every chunk has the same frame:
 | `META` | postcard: program name, arguments, environment, directory names, limits |
 | `MODL` | zstd: the module file |
 | `EVNT` | zstd: one postcard value for each event of the segment |
-| `SNAP` | zstd: length of the state and of the page list (8 bytes each), state, page list, pages |
+| `SNAP` | zstd frames: length of the state and of the page list (8 bytes each), state, page list; then the pages |
 | `SEGM` | postcard: start and end tick, number of events, size of the memories, written pages, whether the snapshot is complete, state hash |
 | `DONE` | postcard: how the program ended |
 
@@ -54,6 +54,8 @@ The state in a snapshot is the one without memory: positions, frames, the used p
 - in a complete snapshot, all pages that are not zero.
 
 A state is built from the last complete snapshot, or from the start of the program, and all snapshots after it. A new complete snapshot is written when the changes since the last one hold as many pages as it would, and after 32 changes at the latest. So the file is at most about twice as large as with changes only.
+
+The content of `SNAP` is one stream that is cut into independent frames, so that several threads can compress and expand it. The first frame ends before the pages, each other one holds 1,024 pages, the last one fewer. A reader accepts every cut between two pages.
 
 The first snapshot comes after at least 50 million ticks, the next ones after 50 to 400 million, later if more pages were written. The end of the run always has a snapshot.
 
