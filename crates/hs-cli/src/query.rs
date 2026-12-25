@@ -153,8 +153,8 @@ pub(crate) fn find(options: &Find) -> Result<(), CliError> {
     } else if let Some(index) = target.global {
         Watch::Global(index)
     } else if let Some(name) = &target.function {
-        let function = &module.functions()[function(module, name)?];
-        Watch::Code(vec![function.code.start])
+        let starts = functions(module, name)?.into_iter().map(|index| module.functions()[index].code.start);
+        Watch::Code(starts.collect())
     } else if let Some(offset) = target.offset {
         Watch::Code(vec![instruction(module, offset)?])
     } else {
@@ -224,24 +224,27 @@ fn values(module: &Module, position: &Position) -> Vec<String> {
     types.zip(&position.locals).map(shown).collect()
 }
 
-/// The position of a function with a body.
-fn function(module: &Module, wanted: &str) -> Result<usize, CliError> {
+/// The positions of the functions with a body that have a name, ascending. More
+/// than one can have the same name.
+fn functions(module: &Module, wanted: &str) -> Result<Vec<usize>, CliError> {
     let imported = module.imported_funcs();
     let count = module.functions().len();
     if let Ok(number) = wanted.parse::<u32>() {
         let defined = number.checked_sub(imported).map(|defined| defined as usize);
         return defined
             .filter(|defined| *defined < count)
+            .map(|defined| vec![defined])
             .ok_or_else(|| CliError::Question(format!("function {number} has no code in the module")));
     }
     let names =
         || (0..count).filter_map(|index| Some((index, module.function_name(imported + index as u32)?)));
-    if let Some((index, _)) = names().find(|(_, name)| *name == wanted) {
-        return Ok(index);
+    let equal: Vec<_> = names().filter(|(_, name)| *name == wanted).map(|(index, _)| index).collect();
+    if !equal.is_empty() {
+        return Ok(equal);
     }
     let matching: Vec<_> = names().filter(|(_, name)| name.contains(wanted)).collect();
     match matching[..] {
-        [(index, _)] => Ok(index),
+        [(index, _)] => Ok(vec![index]),
         [] => Err(CliError::Question(format!("no function has {wanted} in its name"))),
         _ => {
             let shown: Vec<_> = matching
@@ -258,11 +261,25 @@ fn function(module: &Module, wanted: &str) -> Result<usize, CliError> {
     }
 }
 
-/// The first internal instruction at or behind an offset in the module file.
+/// The internal instruction made from the one at an offset in the module file.
 fn instruction(module: &Module, offset: u32) -> Result<u32, CliError> {
-    let none = || CliError::Question(format!("there is no code at offset {offset:#x}"));
-    let function =
-        module.functions().iter().find(|function| function.body.contains(&offset)).ok_or_else(none)?;
-    let mut code = function.code.clone().filter_map(|pc| Some((module.offset(pc)?, pc)));
-    code.find(|(found, _)| *found >= offset).map(|(_, pc)| pc).ok_or_else(none)
+    let function = module.functions().iter().find(|function| function.body.contains(&offset));
+    let Some(function) = function else {
+        return Err(CliError::Question(format!("there is no code at offset {offset:#x}")));
+    };
+    let known = || function.code.clone().filter_map(|pc| Some((module.offset(pc)?, pc)));
+    if let Some((_, pc)) = known().find(|(found, _)| *found == offset) {
+        return Ok(pc);
+    }
+    // Many instructions become part of another one, which can be in another
+    // branch. Taking the next one would be a guess.
+    let near = [
+        known().map(|(found, _)| found).filter(|found| *found < offset).max(),
+        known().map(|(found, _)| found).filter(|found| *found > offset).min(),
+    ];
+    let near: Vec<_> = near.iter().flatten().map(|found| format!("{found:#x}")).collect();
+    Err(CliError::Question(format!(
+        "no instruction of its own belongs to offset {offset:#x}. The nearest ones are at {}",
+        near.join(" and ")
+    )))
 }

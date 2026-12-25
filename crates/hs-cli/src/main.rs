@@ -127,7 +127,9 @@ fn report(error: &CliError) {
         line.push_str(&next.to_string());
         cause = next.source();
     }
-    eprintln!("{line}");
+    // Names from a hostile file can be part of an error.
+    let lines: Vec<_> = line.lines().map(replay::printable).collect();
+    eprintln!("{}", lines.join("\n"));
 }
 
 fn serve(options: &Serve) -> Result<(), CliError> {
