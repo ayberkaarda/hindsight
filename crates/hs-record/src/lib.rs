@@ -18,6 +18,7 @@ mod writer;
 pub use chunk::FORMAT_VERSION;
 pub use hash::Hash;
 pub use host::{Guest, GuestFault, Host, Reply};
+pub use hs_vm::ENGINE_VERSION;
 pub use model::{Event, Meta, Outcome, PageRuns, SavedState, Segment, Writes};
 pub use open::{Damage, OpenError, Recording, Snapshot};
 pub use program::{Program, StartError, Stop};

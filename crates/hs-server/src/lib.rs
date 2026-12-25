@@ -6,21 +6,29 @@
 
 mod api;
 mod assets;
+mod error;
 mod guard;
 mod token;
+mod worker;
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::middleware;
+use hs_session::{Session, Sources};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-pub use api::{ApiError, ErrorCode};
+pub use api::{Action, JumpRequest, Progress};
+pub use error::{ApiError, ErrorCode};
 pub use token::Token;
+
+use worker::Worker;
 
 /// Why the server could not start or had to stop.
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +54,27 @@ pub enum ServerError {
 struct Shared {
     token: Token,
     address: SocketAddr,
+    /// Nothing while the file is being opened
+    file: watch::Receiver<Option<Result<Arc<Opened>, ApiError>>>,
+    running: api::Running,
+}
+
+/// A recording that can be asked.
+#[derive(Debug)]
+struct Opened {
+    session: Arc<Session>,
+    /// Shows states. A long question does not block it.
+    views: Worker,
+    /// Answers questions.
+    questions: Worker,
+}
+
+impl Opened {
+    fn new(session: Session) -> std::io::Result<Self> {
+        let session = Arc::new(session);
+        let start = |name| Worker::start(name, Arc::clone(&session));
+        Ok(Self { views: start("views")?, questions: start("questions")?, session })
+    }
 }
 
 /// A server that owns its port but does not answer yet.
@@ -56,18 +85,27 @@ pub struct Server {
 }
 
 impl Server {
-    /// Opens the port on the loopback address and draws the token.
+    /// Opens the port on the loopback address and draws the token. The file is
+    /// opened in the background; the interface shows if that fails.
     ///
     /// # Errors
     ///
     /// Returns [`ServerError`] if the port cannot be opened or the system has
     /// no random bytes.
-    pub async fn bind(port: u16) -> Result<Self, ServerError> {
+    pub async fn bind(port: u16, recording: Option<PathBuf>, sources: Sources) -> Result<Self, ServerError> {
         let bind = |source| ServerError::Bind { port, source };
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.map_err(bind)?;
         let address = listener.local_addr().map_err(bind)?;
         let token = Token::random().map_err(ServerError::Random)?;
-        Ok(Self { listener, shared: Arc::new(Shared { token, address }) })
+        Ok(Self {
+            listener,
+            shared: Arc::new(Shared {
+                token,
+                address,
+                file: open(recording, sources),
+                running: api::Running::default(),
+            }),
+        })
     }
 
     /// The address to open in a browser. The token is in the fragment, which
@@ -89,6 +127,30 @@ impl Server {
             .await
             .map_err(ServerError::Serve)
     }
+}
+
+fn open(
+    recording: Option<PathBuf>,
+    sources: Sources,
+) -> watch::Receiver<Option<Result<Arc<Opened>, ApiError>>> {
+    let Some(path) = recording else {
+        return watch::channel(Some(Err(ApiError::new(ErrorCode::NoRecording)))).1;
+    };
+    let (send, receive) = watch::channel(None);
+    tokio::task::spawn_blocking(move || {
+        let result = Session::open(&path, sources).map_err(|error| {
+            tracing::error!(%error, "the recording cannot be opened");
+            ApiError::from(&error)
+        });
+        let result = result.and_then(|session| {
+            Opened::new(session).map(Arc::new).map_err(|error| {
+                tracing::error!(%error, "a thread cannot be started");
+                ApiError::new(ErrorCode::Internal)
+            })
+        });
+        send.send_replace(Some(result));
+    });
+    receive
 }
 
 fn router(shared: Arc<Shared>) -> Router {

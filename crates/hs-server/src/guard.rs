@@ -8,7 +8,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use crate::Shared;
-use crate::api::{ApiError, ErrorCode};
+use crate::error::{ApiError, ErrorCode};
 
 /// Refuses requests that another web site caused. The `Host` check stops a
 /// foreign name that was pointed at the loopback address.

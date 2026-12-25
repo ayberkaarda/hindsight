@@ -6,10 +6,12 @@ mod replay;
 
 use std::error::Error;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use hs_server::{Server, ServerError};
+use hs_session::Sources;
 use tracing_subscriber::EnvFilter;
 
 /// Time-travel debugger for WebAssembly programs.
@@ -40,6 +42,12 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct Serve {
+    /// The recording to show
+    recording: Option<PathBuf>,
+    /// A folder with the source files of the program. Can be repeated. The
+    /// default is the current directory. Files anywhere else are never read.
+    #[arg(long = "source", value_name = "FOLDER")]
+    sources: Vec<PathBuf>,
     /// Port on 127.0.0.1. The system picks a free one by default.
     #[arg(long, default_value_t = 0)]
     port: u16,
@@ -109,7 +117,7 @@ fn main() -> ExitCode {
         Command::State(options) => query::state(&options),
         Command::Memory(options) => query::memory(&options),
         Command::Find(options) => query::find(&options),
-        Command::Serve(options) => serve(&options),
+        Command::Serve(options) => serve(options),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -134,11 +142,12 @@ fn report(error: &CliError) {
     eprintln!("{}", lines.join("\n"));
 }
 
-fn serve(options: &Serve) -> Result<(), CliError> {
+fn serve(options: Serve) -> Result<(), CliError> {
+    let sources = if options.sources.is_empty() { vec![PathBuf::from(".")] } else { options.sources };
     let runtime =
         tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(CliError::Runtime)?;
     runtime.block_on(async {
-        let server = Server::bind(options.port).await?;
+        let server = Server::bind(options.port, options.recording, Sources::new(sources)).await?;
         let mut out = io::stdout().lock();
         writeln!(out, "{}", server.url()).and_then(|()| out.flush()).map_err(CliError::Output)?;
         eprintln!("Open this address in a browser. Press Ctrl+C to stop.");
