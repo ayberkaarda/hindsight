@@ -13,7 +13,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The C compiler is a download of several hundred megabytes, so only one job
+  # uses it.
+  c-programs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+      - run: node scripts/build-c-guests.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: c-programs
+          path: guests/c/build
+          if-no-files-found: error
+          retention-days: 7
+
   rust:
+    needs: c-programs
     strategy:
       fail-fast: false
       matrix:
@@ -35,6 +56,10 @@ jobs:
           tool: just@1.60.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: just setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: c-programs
+          path: guests/c/build
       - run: just rust
         env:
           KEEP_RECORDINGS: ${{ github.workspace }}/target/recordings
