@@ -10,7 +10,6 @@ mod wire;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use hs_query::Cancel;
@@ -103,24 +102,23 @@ fn next(requests: &Receiver<io::Result<Received>>) -> io::Result<Option<Received
 /// one.
 fn receive(mut input: impl BufRead + Send + 'static) -> io::Result<Receiver<io::Result<Received>>> {
     let (send, requests) = channel();
-    let last = Arc::new(Mutex::new(Cancel::default()));
     thread::Builder::new().name("editor".to_owned()).spawn(move || {
+        // All moves since the last pause
+        let mut moves = Cancel::default();
         while let Some(request) = read(&mut input).transpose() {
             let received = request.map(|request| {
-                let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-                let cancel = Cancel::default();
                 if matches!(request.command.as_str(), "pause" | "disconnect") {
-                    last.cancel();
-                } else if debug::moves(&request.command) {
-                    *last = cancel.clone();
+                    std::mem::take(&mut moves).cancel();
                 }
-                Received { request, cancel }
+                Received { request, cancel: moves.clone() }
             });
             let ends = received.is_err();
             if send.send(received).is_err() || ends {
                 break;
             }
         }
+        // Nobody waits for an answer any more.
+        moves.cancel();
     })?;
     Ok(requests)
 }
@@ -129,7 +127,8 @@ fn open(arguments: &Value) -> Result<Session, String> {
     let launch = Launch::deserialize(arguments)
         .map_err(|error| format!("the launch configuration is wrong: {error}"))?;
     let path = launch.recording.display().to_string();
-    Session::open(&launch.recording, Sources::new(launch.sources)).map_err(|error| format!("{path}: {error}"))
+    Session::open(&launch.recording, &Sources::new(launch.sources))
+        .map_err(|error| format!("{path}: {error}"))
 }
 
 fn capabilities() -> Value {

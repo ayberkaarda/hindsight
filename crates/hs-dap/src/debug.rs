@@ -5,8 +5,8 @@ use std::path::Path;
 
 use hs_query::{Cancel, QueryError, Timeline};
 use hs_session::{
-    Breakpoint, Direction, DoubtView, JumpView, OutcomeView, PartView, Reached, Session, SessionError, Step,
-    Subject, VariableView, describe,
+    Breakpoint, Direction, DoubtView, JumpView, OutcomeView, PartView, PlaceView, Reached, Session,
+    SessionError, Step, Subject, VariableView, describe,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use crate::wire::Request;
 
 const THREAD: i64 = 1;
+/// The reason of a stop at a data breakpoint
+const WRITE: &str = "data breakpoint";
 
 /// Whether a request moves to another tick.
 pub(crate) fn moves(command: &str) -> bool {
@@ -41,6 +43,9 @@ pub(crate) struct Debug<'s> {
     breakpoints: Vec<(String, Vec<Breakpoint>)>,
     /// First byte and number of bytes
     watched: Vec<(u32, u32)>,
+    /// Whether the last stop was the write at this tick. The next run goes on
+    /// after it.
+    at_write: bool,
     /// Values that can be opened. The editor knows them by their number and
     /// forgets them when the program moves.
     open: Vec<Vec<PartView>>,
@@ -131,6 +136,7 @@ impl<'s> Debug<'s> {
             tick: session.recording().end(),
             breakpoints: Vec::new(),
             watched: Vec::new(),
+            at_write: false,
             open: Vec::new(),
         }
     }
@@ -164,12 +170,19 @@ impl<'s> Debug<'s> {
     /// Moves and describes the stop.
     pub(crate) fn go(&mut self, request: &Request, cancel: &Cancel) -> Value {
         let Some(step) = direction(&request.command) else { return self.stopped("pause", None) };
-        let single = request.arguments["granularity"] == "instruction";
+        let single = request.arguments["granularity"] == "instruction" || self.session.symbols().is_none();
         let run = matches!(step, Step::Run | Step::RunBack);
         let back = matches!(step, Step::LineBack | Step::RunBack);
-        let result = if !run && (single || self.session.symbols().is_none()) {
-            let tick = if back { self.tick.checked_sub(1) } else { Some(self.tick + 1) };
-            Ok(tick.filter(|tick| *tick <= self.session.recording().end()).map(|tick| (tick, "step")))
+        // Without lines there are only instructions.
+        let step = match step {
+            Step::Line if single => Step::Instruction,
+            Step::LineBack if single => Step::InstructionBack,
+            other => other,
+        };
+        let result = if step == Step::Into && single {
+            Ok(Some(self.tick + 1)
+                .filter(|tick| *tick <= self.session.recording().end())
+                .map(|tick| (tick, "step")))
         } else if run {
             self.run(back, cancel).map(Some)
         } else {
@@ -179,6 +192,7 @@ impl<'s> Debug<'s> {
         match result {
             Ok(Some((tick, reason))) => {
                 self.tick = tick;
+                self.at_write = reason == WRITE;
                 self.open.clear();
                 let start = (tick == 0).then(|| "Start of the recording".to_owned());
                 self.stopped(reason, start)
@@ -200,17 +214,14 @@ impl<'s> Debug<'s> {
         let mut stop = (tick.unwrap_or(self.tick), reason);
         for (start, length) in self.watched.clone() {
             let subject = Subject::Memory { start, length };
-            // The write at the current tick was the last stop.
-            let (direction, from) = if back {
-                (Direction::Back, self.tick)
-            } else {
-                (Direction::Forward, (self.tick + 1).min(end))
-            };
+            let next = self.tick + u64::from(self.at_write);
+            let (direction, from) =
+                if back { (Direction::Back, self.tick) } else { (Direction::Forward, next.min(end)) };
             let found = self.session.ask(&mut self.timeline, &subject, direction, from, cancel)?.tick;
             if let Some(found) = found
                 && if back { found > stop.0 || stop.1 == "pause" } else { found < stop.0 }
             {
-                stop = (found, "data breakpoint");
+                stop = (found, WRITE);
             }
         }
         Ok(stop)
@@ -255,17 +266,18 @@ impl<'s> Debug<'s> {
     fn file(&self, path: &str) -> Option<u32> {
         let wanted = fs::canonicalize(path).ok()?;
         let files = self.session.symbols()?.files().len() as u32;
-        (0..files).find(|file| self.session.source_path(*file).as_deref() == Some(&wanted))
+        (0..files).find(|file| self.session.source_path(*file) == Some(&*wanted))
     }
 
     fn set_breakpoints(&mut self, Lines { source, breakpoints }: &Lines) -> Value {
         let path = source.path.clone().unwrap_or_default();
         let found = self.file(&path).zip(self.session.symbols());
+        let found = found.map(|(file, symbols)| (file, symbols, self.session.code_lines(file)));
         let mut set = Vec::new();
         let answers: Vec<_> = breakpoints
             .iter()
             .map(|Line { line }| {
-                let Some((file, symbols)) = found else {
+                let Some((file, symbols, code)) = &found else {
                     return json!({
                         "verified": false,
                         "message": "The program was not compiled from this file. Check \"sources\" in the \
@@ -273,10 +285,10 @@ impl<'s> Debug<'s> {
                     });
                 };
                 // A line without code moves to the next one that has some.
-                let Some(line) = symbols.lines_with_code(file).into_iter().find(|code| code >= line) else {
+                let Some(line) = code.iter().copied().find(|code| code >= line) else {
                     return json!({ "verified": false, "message": "There is no code after this line" });
                 };
-                set.push(Breakpoint { file: symbols.file(file).to_owned(), line });
+                set.push(Breakpoint { file: symbols.file(*file).to_owned(), line });
                 json!({ "verified": true, "line": line })
             })
             .collect();
@@ -305,7 +317,7 @@ impl<'s> Debug<'s> {
                     let name = symbols.file(file);
                     let short = name.rsplit('/').next().unwrap_or(name);
                     view["source"] = match self.session.source_path(file) {
-                        Some(path) => json!({ "name": short, "path": plain(&path) }),
+                        Some(path) => json!({ "name": short, "path": plain(path) }),
                         None => json!({ "name": name, "presentationHint": "deemphasize" }),
                     };
                 } else {
@@ -334,7 +346,7 @@ impl<'s> Debug<'s> {
             all.into_iter()
                 .map(|variable| {
                     let text = with_doubt(&variable);
-                    self.show(variable.name, text, variable.value.parts, Some(variable.ty))
+                    self.show(shown_name(&variable), text, variable.value.parts, Some(variable.ty))
                 })
                 .collect()
         };
@@ -374,40 +386,49 @@ impl<'s> Debug<'s> {
     /// Whether the writes to a value can be found. They are looked for in the
     /// memory, where the value is now.
     fn data_info(&mut self, info: &DataInfo) -> Result<Value, String> {
-        let refused = |reason: String| Ok(json!({ "dataId": null, "description": reason }));
-        let path = match info.variables_reference {
+        let subject = match info.variables_reference {
             Some(id) if id >= FIRST_VALUE => {
                 let parts =
                     self.open.get(id - FIRST_VALUE).ok_or("this value belongs to an earlier position")?;
-                let subject =
-                    parts.iter().find(|part| part.name == info.name).and_then(|part| part.subject.clone());
-                let Some(Subject::Variable { frame, path }) = subject else {
-                    return refused("The place of this value is not known".to_owned());
-                };
-                (Some(frame + 1), path)
+                parts.iter().find(|part| part.name == info.name).and_then(|part| part.subject.clone())
             }
-            Some(id) if id > 0 => (Some(id), info.name.clone()),
-            _ => (info.frame_id, info.name.clone()),
+            Some(id) if id > 0 => {
+                let all = self.frame_variables(id)?;
+                all.into_iter()
+                    .find(|variable| shown_name(variable) == info.name)
+                    .and_then(|found| found.subject)
+            }
+            _ => {
+                let frame = info.frame_id.unwrap_or(1).saturating_sub(1);
+                Some(Subject::Variable { frame, path: info.name.clone() })
+            }
         };
-        let found = match self.at(path.0, &path.1) {
-            Ok(found) => found,
-            Err(reason) => return refused(reason),
+        let place = match &subject {
+            Some(subject) => self
+                .session
+                .bytes_of(&mut self.timeline, subject, self.tick, &Cancel::default())
+                .map_err(text),
+            None => Err("it is not certain where this value is here".to_owned()),
         };
-        match (found.place, found.doubt) {
-            (Some(place), None | Some(DoubtView::Unset)) => Ok(json!({
-                "dataId": format!("{}:{}", place.start, place.length),
-                "description": format!("{} ({} bytes at {:#x})", path.1, place.length, place.start),
+        Ok(match place {
+            Ok(PlaceView { start, length }) => json!({
+                "dataId": format!("{start}:{length}"),
+                "description": format!("{} ({length} bytes at {start:#x})", info.name),
                 "accessTypes": ["write"],
-            })),
-            (_, Some(_)) => refused("It is not certain where this value is here".to_owned()),
-            _ => refused("This value is not in the memory".to_owned()),
-        }
+            }),
+            Err(reason) => json!({ "dataId": null, "description": reason }),
+        })
     }
 }
 
 fn parse(id: &str) -> Option<(u32, u32)> {
     let (start, length) = id.split_once(':')?;
     Some((start.parse().ok()?, length.parse().ok()?))
+}
+
+/// Names must be different, or the editor confuses the variables.
+fn shown_name(variable: &VariableView) -> String {
+    if variable.hidden { format!("{} (hidden)", variable.name) } else { variable.name.clone() }
 }
 
 /// The value with a note if it may be wrong.

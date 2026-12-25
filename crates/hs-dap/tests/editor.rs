@@ -78,6 +78,27 @@ impl Editor {
         event["body"].clone()
     }
 
+    /// Opens a recording and waits at its end.
+    fn open(recording: &Path) -> Self {
+        let mut editor = Self::start();
+        editor.ask("launch", json!({ "recording": recording, "sources": [guests()] }));
+        editor.event("initialized");
+        editor.ask("configurationDone", json!({}));
+        editor.event("stopped");
+        editor
+    }
+
+    fn watch(&mut self, places: &[&str]) {
+        let places: Vec<_> = places.iter().map(|place| json!({ "dataId": place })).collect();
+        self.ask("setDataBreakpoints", json!({ "breakpoints": places }));
+    }
+
+    fn instruction(&mut self, command: &str) -> (String, u64) {
+        self.ask(command, json!({ "threadId": 1, "granularity": "instruction" }));
+        self.event("stopped");
+        self.place()
+    }
+
     /// Moves and gives the reason of the stop, the function and its line.
     fn go(&mut self, command: &str) -> (String, String, u64) {
         self.ask(command, json!({ "threadId": 1 }));
@@ -88,8 +109,9 @@ impl Editor {
 
     fn place(&mut self) -> (String, u64) {
         let stack = self.ask("stackTrace", json!({ "threadId": 1, "startFrame": 0, "levels": 1 }));
+        // Nothing is being executed after the program has returned.
         let frame = &stack["stackFrames"][0];
-        (frame["name"].as_str().unwrap().to_owned(), frame["line"].as_u64().unwrap())
+        (frame["name"].as_str().unwrap_or_default().to_owned(), frame["line"].as_u64().unwrap_or_default())
     }
 }
 
@@ -98,10 +120,18 @@ fn guests() -> PathBuf {
 }
 
 fn recording(folder: &Path) -> PathBuf {
-    let path = guests().join("build/O0/ledger.wasm");
+    c_program(folder, "ledger")
+}
+
+fn c_program(folder: &Path, name: &str) -> PathBuf {
+    let path = guests().join("build/O0").join(name).with_extension("wasm");
     let bytes =
         fs::read(&path).unwrap_or_else(|_| panic!("{} is missing, run `just guests`", path.display()));
-    let name = "ledger.wasm".to_owned();
+    record_program(folder, &bytes)
+}
+
+fn record_program(folder: &Path, bytes: &[u8]) -> PathBuf {
+    let name = "program.wasm".to_owned();
     let meta = Meta {
         name: name.clone(),
         arguments: vec![name.clone()],
@@ -111,9 +141,9 @@ fn recording(folder: &Path) -> PathBuf {
     };
     let config =
         Config { output: Box::new(std::io::sink()), errors: Box::new(std::io::sink()), ..Config::new(&name) };
-    let mut host = Wasi::new(&Module::new(&bytes).unwrap(), config).unwrap();
-    let path = folder.join("ledger.hsr");
-    record(&bytes, &meta, &mut host, File::create(&path).unwrap(), Options::default()).unwrap();
+    let mut host = Wasi::new(&Module::new(bytes).unwrap(), config).unwrap();
+    let path = folder.join("program.hsr");
+    record(bytes, &meta, &mut host, File::create(&path).unwrap(), Options::default()).unwrap();
     path
 }
 
@@ -214,4 +244,114 @@ fn the_connection_can_break_at_any_time() {
     drop(to);
     assert!(adapter.unwrap().join().unwrap().is_ok());
     drop(from);
+}
+
+/// Without debug information there are only instructions.
+#[test]
+fn every_write_stops_a_run_once() {
+    let text = r#"(module
+        (memory (export "memory") 1)
+        (func $write
+            (i32.store (i32.const 72) (i32.const 1))
+            (i32.store (i32.const 76) (i32.const 2))
+            (i32.store (i32.const 72) (i32.const 3)))
+        (func $main (export "_start")
+            (call $write)
+            (i32.store (i32.const 80) (i32.const 4))))"#;
+    let folder = tempfile::tempdir().unwrap();
+    let mut editor = Editor::open(&record_program(folder.path(), &wat::parse_str(text).unwrap()));
+    editor.watch(&["72:4", "80:4", "76:4"]);
+    let stops = |editor: &mut Editor, command: &str| {
+        std::iter::from_fn(|| {
+            let (reason, function, _) = editor.go(command);
+            (reason == "data breakpoint").then_some(function)
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(stops(&mut editor, "reverseContinue"), ["main", "write", "write", "write"]);
+    assert_eq!(stops(&mut editor, "continue"), ["write", "write", "write", "main"]);
+
+    // A step can also lead to a write, and then the run has not stopped there.
+    editor.watch(&["80:4"]);
+    assert_eq!(editor.go("reverseContinue").0, "data breakpoint");
+    editor.instruction("stepBack");
+    editor.instruction("next");
+    assert_eq!(editor.go("continue").0, "data breakpoint");
+    assert_eq!(editor.go("continue").0, "pause");
+
+    // Over the call, into it and out of it
+    editor.watch(&[]);
+    assert_eq!(editor.go("reverseContinue").1, "main");
+    editor.watch(&["76:4"]);
+    assert_eq!(editor.go("continue").1, "write");
+    assert_eq!(editor.go("stepOut").1, "main");
+    assert_eq!(editor.go("stepBack").1, "main");
+    let mut inside = editor.go("stepIn").1;
+    if inside == "main" {
+        inside = editor.go("stepIn").1;
+    }
+    assert_eq!(inside, "write");
+    assert_eq!(editor.go("next").1, "write");
+}
+
+#[test]
+fn values_that_cannot_be_watched() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut editor = Editor::open(&c_program(folder.path(), "places"));
+    let file = guests().join("places.c");
+    let source = include_str!("../../../guests/c/places.c");
+    let line = |text: &str| source.lines().position(|line| line.contains(text)).unwrap() as u64 + 1;
+    let set = |editor: &mut Editor, text: &str| {
+        let lines = json!([{ "line": line(text) }]);
+        editor.ask("setBreakpoints", json!({ "source": { "path": file }, "breakpoints": lines }));
+    };
+    set(&mut editor, "own += 2;");
+    // A new set of breakpoints replaces the old one.
+    set(&mut editor, "value++;");
+    assert_eq!(editor.go("reverseContinue"), ("breakpoint".to_owned(), "main".to_owned(), line("value++;")));
+    let variables = editor.ask("variables", json!({ "variablesReference": 1 }));
+    assert_eq!(named(&variables, "value")["value"], "4");
+    assert_eq!(named(&variables, "value (hidden)")["value"], "11");
+    let mut watch = |reference: &Value, name: &str| {
+        editor.ask("dataBreakpointInfo", json!({ "variablesReference": reference, "name": name }))["dataId"]
+            .clone()
+    };
+    assert!(watch(&1.into(), "value").is_string());
+    assert!(watch(&1.into(), "value (hidden)").is_null());
+    let counter = named(&variables, "counter")["variablesReference"].clone();
+    assert!(watch(&counter, "count").is_string());
+    // The other bits of the byte belong to the neighbour.
+    assert!(watch(&counter, "low").is_null() && watch(&counter, "high").is_null());
+    // An instruction is less than a line.
+    assert_eq!(editor.instruction("next").1, line("value++;"));
+}
+
+#[test]
+fn a_pause_ends_a_run() {
+    let text = r#"(module
+        (memory (export "memory") 1)
+        (func $main (export "_start") (local i32)
+            (loop
+                (i32.store (i32.const 64) (local.get 0))
+                (local.set 0 (i32.add (local.get 0) (i32.const 1)))
+                (br_if 0 (i32.lt_u (local.get 0) (i32.const 100000000))))
+            unreachable))"#;
+    let folder = tempfile::tempdir().unwrap();
+    let mut editor = Editor::open(&record_program(folder.path(), &wat::parse_str(text).unwrap()));
+    assert_eq!(editor.go("reverseContinue").0, "pause");
+    // The program never writes there, but near it.
+    editor.watch(&["80:4"]);
+    // The first run waits in the queue before the pause arrives.
+    editor.send("continue", json!({}));
+    editor.send("continue", json!({}));
+    editor.send("pause", json!({}));
+    for command in ["continue", "continue", "pause"] {
+        assert_eq!(editor.response(command)["success"], true);
+    }
+    for _ in 0..2 {
+        // At the end of the recording it would be the failure of the program.
+        assert_eq!(editor.event("stopped")["reason"], "pause");
+    }
+    editor.watch(&[]);
+    assert_eq!(editor.go("continue").0, "exception");
 }
