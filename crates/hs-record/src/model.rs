@@ -33,13 +33,50 @@ pub enum Outcome {
     Stopped,
 }
 
-/// Bytes that a call wrote into the memory of the program.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Write {
-    /// Position in the memory
-    pub address: u32,
-    /// The written bytes
-    pub bytes: Vec<u8>,
+/// Bytes that a call wrote into the memory of the program, in order.
+///
+/// All bytes are in one list. With one list for each write, a hostile file
+/// could turn two bytes into an allocation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Writes {
+    /// Address and length of each write
+    places: Vec<(u32, u32)>,
+    bytes: Vec<u8>,
+}
+
+impl Writes {
+    pub(crate) fn push(&mut self, address: u32, bytes: &[u8]) {
+        self.places.push((address, bytes.len() as u32));
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    /// Number of writes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.places.len()
+    }
+
+    /// Whether nothing was written.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.places.is_empty()
+    }
+
+    /// Address and bytes of each write. In a damaged event the last ones can
+    /// be missing.
+    pub fn iter(&self) -> impl Iterator<Item = (u32, &[u8])> {
+        let mut rest = self.bytes.as_slice();
+        self.places.iter().map_while(move |(address, length)| {
+            let (bytes, next) = rest.split_at_checked(*length as usize)?;
+            rest = next;
+            Some((*address, bytes))
+        })
+    }
+
+    /// Whether the lengths fit the bytes.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.places.iter().map(|(_, length)| u64::from(*length)).sum::<u64>() == self.bytes.len() as u64
+    }
 }
 
 /// One call that left the machine, with everything it changed.
@@ -52,7 +89,7 @@ pub struct Event {
     /// Its results
     pub results: Vec<u64>,
     /// What it wrote into the memory
-    pub writes: Vec<Write>,
+    pub writes: Writes,
 }
 
 /// The state of a program without the pages of its memory.

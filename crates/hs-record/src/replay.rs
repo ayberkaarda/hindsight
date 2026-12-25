@@ -205,23 +205,20 @@ impl<'r> Replay<'r> {
             self.events = self.recording.events(index)?;
             self.segment = Some(index);
         }
-        // After a restore the first events may lie before the current tick.
-        loop {
-            let event = self.events.next().ok_or_else(|| self.diverged(Mismatch::Call))?;
-            let event = event.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            if event.tick >= tick {
-                return Ok(event);
-            }
-        }
+        let event = self.events.next().ok_or_else(|| self.diverged(Mismatch::Call))?;
+        Ok(event.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?)
     }
 
     fn apply(&mut self, event: &Event, instance: u32) -> Result<(), CallError> {
         let machine = &mut self.program.machine;
         let address = machine.store.memory_of(instance);
-        for write in &event.writes {
+        if !event.writes.is_valid() {
+            return Err(CallError::Values(event.import));
+        }
+        for (start, bytes) in event.writes.iter() {
             let memory = address.and_then(|address| machine.store.memory_mut(address));
             memory
-                .and_then(|memory| memory.write(write.address, &write.bytes).ok())
+                .and_then(|memory| memory.write(start, bytes).ok())
                 .ok_or(CallError::Values(event.import))?;
         }
         machine.finish_host_call(&event.results)
@@ -300,8 +297,11 @@ pub fn verify(recording: &Recording) -> Result<Verified, ReplayError> {
 
     for (index, segment) in recording.segments().enumerate() {
         replay.advance(segment.end)?;
-        let taken = if replay.segment == Some(index) { replay.events.taken } else { 0 };
-        if taken != segment.events || (taken > 0 && !replay.events.is_empty()) {
+        // Every event of the file must have been used.
+        if replay.segment != Some(index) {
+            (replay.events, replay.segment) = (recording.events(index)?, Some(index));
+        }
+        if replay.events.taken != segment.events || !replay.events.is_empty() {
             return Err(replay.diverged(Mismatch::Call));
         }
         let store = &replay.program.machine.store;

@@ -10,6 +10,8 @@ use hs_vm::{ENGINE_VERSION, Limits, Module, ModuleError, WASM_PAGE};
 
 use crate::chunk::{self, CHUNK_HEADER, FORMAT_VERSION, HEADER, Kind, MAGIC};
 use crate::program::{Program, StartError};
+use crate::record::LARGEST_EVENTS;
+use crate::writer::LONGEST_CHAIN;
 use crate::{Event, Meta, Outcome, PAGE, PageRuns, SavedState, Segment};
 
 /// Why a file cannot be opened at all.
@@ -311,8 +313,7 @@ impl Recording {
 
     pub(crate) fn events(&self, index: usize) -> io::Result<Events> {
         let entry = self.entries.get(index).ok_or_else(|| invalid("there is no such segment"))?;
-        let memory = u64::from(self.meta.limits.memory_pages) * WASM_PAGE as u64;
-        let bytes = chunk::expand(&self.load(entry.events)?, 2 * memory + (64 << 20))?;
+        let bytes = chunk::expand(&self.load(entry.events)?, LARGEST_EVENTS)?;
         Ok(Events { bytes, position: 0, taken: 0 })
     }
 
@@ -330,7 +331,8 @@ impl Recording {
     }
 }
 
-const LARGEST_MODULE: u64 = 1 << 30;
+/// Largest module file.
+pub(crate) const LARGEST_MODULE: u64 = 1 << 27;
 
 /// A file must not make this program use more than a new recording would.
 pub(crate) fn within_limits(limits: Limits) -> bool {
@@ -422,6 +424,7 @@ impl<R: Read> Scan<R> {
         let memories = initial.machine.store.memories();
         let pages = limits.memory_pages * (WASM_PAGE / PAGE) as u32;
         let mut end = 0;
+        let mut chain = 0;
         // Where the segment begins that is being read
         let mut offset = self.offset;
         let damage = |offset, reason| Ok(Some(Damage { offset, reason }));
@@ -462,6 +465,10 @@ impl<R: Read> Scan<R> {
                 && segment.written.iter().all(|runs| runs.is_valid(pages));
             if !fits {
                 return damage(offset, "a segment does not follow the one before");
+            }
+            chain = if segment.complete { 0 } else { chain + 1 };
+            if chain > LONGEST_CHAIN {
+                return damage(offset, "a complete snapshot is missing");
             }
             end = segment.end;
             offset = self.offset;

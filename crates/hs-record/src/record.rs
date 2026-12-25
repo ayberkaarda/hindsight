@@ -8,7 +8,7 @@ use hs_vm::{CallError, HostCall, Memory, Module};
 
 use crate::chunk::{self, Kind};
 use crate::hash::Pages;
-use crate::open::within_limits;
+use crate::open::{LARGEST_MODULE, within_limits};
 use crate::program::{Program, StartError, Stop};
 use crate::writer::{Part, Writer, Written};
 use crate::{Event, Guest, Hash, Host, Meta, Outcome, PAGE, PageRuns, Reply};
@@ -64,7 +64,7 @@ pub enum RecordError {
     #[error(transparent)]
     Start(#[from] StartError),
     /// The limits are higher than a reader of the recording accepts.
-    #[error("the limits are higher than the highest ones")]
+    #[error("the module is too large, or the limits are higher than the highest ones")]
     Limits,
     /// The file could not be written.
     #[error("the recording could not be written")]
@@ -75,6 +75,9 @@ pub enum RecordError {
     /// The host gave an answer that does not fit the function.
     #[error("a host function gave a wrong answer")]
     Answer(#[source] CallError),
+    /// A host function wrote more than a recording can hold for one call.
+    #[error("a host function wrote too many bytes in one call")]
+    EventTooLarge,
     /// The thread that writes the file has ended without a result.
     #[error("the part that writes the file has failed")]
     Writer,
@@ -82,6 +85,10 @@ pub enum RecordError {
 
 /// Events are held in memory until the next snapshot, up to this many bytes.
 const MOST_EVENT_BYTES: usize = 16 << 20;
+/// Largest encoded event. Host functions limit what one call transfers.
+const LARGEST_EVENT: usize = 64 << 20;
+/// Most bytes of all events in a segment.
+pub(crate) const LARGEST_EVENTS: u64 = (MOST_EVENT_BYTES + LARGEST_EVENT) as u64;
 /// How often written pages are counted and the stop flag is read.
 const SLICE: u64 = 10_000_000;
 
@@ -98,7 +105,7 @@ pub fn record(
     mut out: impl Write + Send + 'static,
     options: Options<'_>,
 ) -> Result<Summary, RecordError> {
-    if !within_limits(meta.limits) {
+    if !within_limits(meta.limits) || module.len() as u64 > LARGEST_MODULE {
         return Err(RecordError::Limits);
     }
     let parsed = Arc::new(Module::new(module).map_err(StartError::from)?);
@@ -204,15 +211,21 @@ impl Recorder {
         let arguments = machine.host_arguments(count).to_vec();
         let memory = machine.store.memory_of(call.instance);
         let memory = memory.and_then(|address| machine.store.memory_mut(address));
-        let mut guest = Guest { memory, writes: Vec::new() };
+        let mut guest = Guest::new(memory);
         let results = match host.call(call.id, &arguments, &mut guest) {
-            Reply::Exit(code) => return Ok(Some(code)),
+            Reply::Exit(code) if guest.writes.is_empty() => return Ok(Some(code)),
+            // The program would never see it, and a replay would miss it.
+            Reply::Exit(_) => return Err(RecordError::Answer(CallError::Values(call.func))),
             Reply::Results(results) => results,
         };
         let event = Event { tick, import: call.id, results, writes: guest.writes };
         machine.finish_host_call(&event.results).map_err(RecordError::Answer)?;
+        let before = self.events.len();
         self.events =
             postcard::to_extend(&event, std::mem::take(&mut self.events)).map_err(RecordError::Encode)?;
+        if self.events.len() - before > LARGEST_EVENT {
+            return Err(RecordError::EventTooLarge);
+        }
         self.event_count += 1;
         self.all_events += 1;
         Ok(None)

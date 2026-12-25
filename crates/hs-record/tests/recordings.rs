@@ -289,6 +289,55 @@ fn other_versions_are_refused_and_left_alone() {
     assert!(matches!(open(12), OpenError::EngineVersion { found: 99 }));
 }
 
+/// Replaces the content of a chunk and corrects the checksum.
+fn with_chunk(bytes: &[u8], borders: &[usize], chunk: usize, content: &[u8]) -> Vec<u8> {
+    let tag = &bytes[borders[chunk]..][..4];
+    let hash = blake3::Hasher::new().update(tag).update(content).finalize();
+    let length = (content.len() as u64).to_le_bytes();
+    [&bytes[..borders[chunk]], tag, &length, &hash.as_bytes()[..16], content, &bytes[borders[chunk + 1]..]]
+        .concat()
+}
+
+#[test]
+fn verify_finds_invented_events() {
+    let recorded = recorded(
+        "invented",
+        &rounds(
+            "(loop $w (br_if $w (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 3000))))",
+        ),
+        CLOSE,
+    );
+    let bytes = fs::read(&recorded.path).unwrap();
+    let borders = borders(&bytes);
+    let recording = Recording::open(&recorded.path).unwrap();
+    let quiet = recording.segments().position(|segment| segment.events == 0).unwrap();
+    for segment in [0, quiet] {
+        let chunk = 2 + 3 * segment;
+        let old = &bytes[borders[chunk] + 28..borders[chunk + 1]];
+        let old = zstd::decode_all(old).unwrap();
+        let more = zstd::encode_all(&[old.as_slice(), &[0; 50]].concat()[..], 1).unwrap();
+        fs::write(&recorded.path, with_chunk(&bytes, &borders, chunk, &more)).unwrap();
+        let recording = Recording::open(&recorded.path).unwrap();
+        assert_eq!(recording.damage(), None);
+        assert!(verify(&recording).is_err(), "segment {segment}");
+    }
+}
+
+#[test]
+fn small_files_cannot_use_much_memory() {
+    let recorded = recorded("bomb", &rounds(""), CLOSE);
+    let bytes = fs::read(&recorded.path).unwrap();
+    let borders = borders(&bytes);
+    let zeros = zstd::encode_all(&vec![0; 300 << 20][..], 1).unwrap();
+    assert!(zeros.len() < 100_000);
+    fs::write(&recorded.path, with_chunk(&bytes, &borders, 1, &zeros)).unwrap();
+    assert!(Recording::open(&recorded.path).is_err());
+    for chunk in [2, 3] {
+        fs::write(&recorded.path, with_chunk(&bytes, &borders, chunk, &zeros)).unwrap();
+        assert!(verify(&Recording::open(&recorded.path).unwrap()).is_err());
+    }
+}
+
 /// A file with correct checksums that tells something wrong.
 #[test]
 fn verify_finds_a_wrong_result() {

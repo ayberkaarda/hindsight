@@ -13,7 +13,7 @@ use crate::{Hash, Outcome, PAGE, PageRuns, SavedState, Segment};
 /// program waits; nothing is dropped.
 const WAITING: usize = 4;
 /// A snapshot depends on at most this many earlier ones.
-const LONGEST_CHAIN: usize = 32;
+pub(crate) const LONGEST_CHAIN: usize = 32;
 
 /// What the recorder hands over at each snapshot.
 #[derive(Debug)]

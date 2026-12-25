@@ -2,7 +2,7 @@
 
 use hs_vm::Memory;
 
-use crate::Write;
+use crate::Writes;
 
 /// Functions that a program can import. The recorder calls them once; a replay
 /// uses the recorded results instead.
@@ -29,10 +29,16 @@ pub struct GuestFault;
 #[derive(Debug)]
 pub struct Guest<'m> {
     pub(crate) memory: Option<&'m mut Memory>,
-    pub(crate) writes: Vec<Write>,
+    pub(crate) writes: Writes,
 }
 
-impl Guest<'_> {
+impl<'m> Guest<'m> {
+    /// A guest outside of a recording, to test a host.
+    #[must_use]
+    pub fn new(memory: Option<&'m mut Memory>) -> Self {
+        Self { memory, writes: Writes::default() }
+    }
+
     /// Bytes of the memory.
     ///
     /// # Errors
@@ -53,7 +59,7 @@ impl Guest<'_> {
         let memory = self.memory.as_mut().ok_or(GuestFault)?;
         memory.write(address, bytes).map_err(|_| GuestFault)?;
         if !bytes.is_empty() {
-            self.writes.push(Write { address, bytes: bytes.to_vec() });
+            self.writes.push(address, bytes);
         }
         Ok(())
     }

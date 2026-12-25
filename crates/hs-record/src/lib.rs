@@ -16,7 +16,7 @@ mod writer;
 
 pub use hash::Hash;
 pub use host::{Guest, GuestFault, Host, Reply};
-pub use model::{Event, Meta, Outcome, PageRuns, SavedState, Segment, Write};
+pub use model::{Event, Meta, Outcome, PageRuns, SavedState, Segment, Writes};
 pub use open::{Damage, OpenError, Recording, Snapshot};
 pub use program::{Program, StartError, Stop};
 pub use record::{Options, RecordError, Spacing, Summary, record};
