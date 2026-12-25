@@ -10,3 +10,4 @@ node_modules/
 /crates/*/bindings/
 *.log
 .env
+/guests/c/build/
