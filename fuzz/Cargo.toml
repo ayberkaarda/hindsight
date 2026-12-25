@@ -10,6 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 hs-diff = { path = "../crates/hs-diff" }
+hs-query = { path = "../crates/hs-query" }
 hs-record = { path = "../crates/hs-record" }
 hs-vm = { path = "../crates/hs-vm" }
 libfuzzer-sys = "=0.4.13"

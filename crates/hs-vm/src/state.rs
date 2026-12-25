@@ -1,8 +1,13 @@
 //! The state of a machine as plain data, without the pages of the memories.
 
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::de::{Deserializer, Error, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::Memory;
+use crate::instr::Op;
 use crate::machine::{Exit, Frame, Machine, OUTSIDE};
 
 /// Everything that decides how a program continues, except the bytes in its
@@ -26,14 +31,47 @@ pub struct State {
     /// The values of all globals
     pub globals: Vec<u64>,
     /// The entries of all tables
+    #[serde(deserialize_with = "few_lists")]
     pub tables: Vec<Vec<u64>>,
     /// Number of pages of 64 KiB of each memory
     pub memory_pages: Vec<u32>,
     /// For each instance the element segments that were dropped or used up
+    #[serde(deserialize_with = "few_lists")]
     pub dropped_elements: Vec<Vec<bool>>,
     /// The same for data segments
+    #[serde(deserialize_with = "few_lists")]
     pub dropped_data: Vec<Vec<bool>>,
 }
+
+/// An empty list takes one byte in a file and 24 in memory, so a hostile file
+/// must not contain many of them.
+fn few_lists<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<Vec<Vec<T>>, D::Error> {
+    struct Lists<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Lists<T> {
+        type Value = Vec<Vec<T>>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "at most {MOST_LISTS} lists")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut input: A) -> Result<Self::Value, A::Error> {
+            let mut lists = Vec::new();
+            while let Some(list) = input.next_element()? {
+                if lists.len() >= MOST_LISTS {
+                    return Err(A::Error::invalid_length(lists.len() + 1, &self));
+                }
+                lists.push(list);
+            }
+            Ok(lists)
+        }
+    }
+
+    input.deserialize_seq(Lists(PhantomData))
+}
+
+/// Most tables or instances in a saved state.
+const MOST_LISTS: usize = 1_000;
 
 /// A state that does not belong to the module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -104,6 +142,20 @@ impl Machine {
             };
             if (frame.return_pc == OUTSIDE) != (index == 0) {
                 return Err("a return position");
+            }
+            // Each frame begins where the call of its caller says. So frames
+            // never overlap more than in a real run.
+            let start = if index == 0 {
+                Some(0)
+            } else {
+                let caller = self.store.instances.get(frame.return_instance as usize);
+                let call = caller.zip(frame.return_pc.checked_sub(1));
+                let call = call.and_then(|(caller, pc)| caller.module.code.get(pc as usize));
+                call.filter(|call| matches!(call.op, Op::Call | Op::CallImport | Op::CallIndirect))
+                    .and_then(|call| frame.return_base.checked_add(u32::from(call.d)))
+            };
+            if start != Some(base) {
+                return Err("the position of a frame");
             }
             used = used.max(end);
             (instance, pc, base) = (frame.return_instance, frame.return_pc, frame.return_base);

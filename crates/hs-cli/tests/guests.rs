@@ -171,3 +171,105 @@ fn an_existing_file_is_kept() {
     assert_eq!(fs::read(&recorded.file).unwrap(), before);
     assert_eq!(fs::read_dir(recorded.folder.path()).unwrap().count(), 1);
 }
+
+/// Follows a value back to the instruction that wrote it.
+#[test]
+fn questions_about_the_past() {
+    let folder = tempfile::tempdir().unwrap();
+    let module = folder.path().join("test.wasm");
+    let text = r#"(module
+        (memory 1) (global $g (mut i32) (i32.const 0))
+        (func $store (param $value i32) (local $twice i32)
+            (local.set $twice (i32.mul (local.get $value) (i32.const 2)))
+            (i32.store (i32.const 256) (local.get $twice)))
+        (func (export "_start") (local $i i32)
+            (loop $again
+                (call $store (local.get $i))
+                (global.set $g (local.get $i))
+                (br_if $again (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 40))))
+            unreachable))"#;
+    fs::write(&module, wat::parse_str(text).unwrap()).unwrap();
+    let file = folder.path().join("test.hsr").display().to_string();
+    run(&["record", "--output", &file, module.to_str().unwrap()], "");
+    let ask = |all: &[&str]| {
+        let answer = run(&[&[all[0], &file], &all[1..]].concat(), "");
+        let text = [answer.stdout, answer.stderr].concat();
+        String::from_utf8(text).unwrap()
+    };
+    let tick = |text: &str| text.split_whitespace().nth(1).unwrap().to_owned();
+
+    let write = ask(&["find", "--memory", "0x100:4"]);
+    assert!(write.contains("store  0x") && write.contains("i32.store"), "{write}");
+    let state = ask(&["state", "--locals", "--at", &tick(&write)]);
+    assert!(state.contains("parameter 0 = 39\n") && state.contains("local 1 = 78\n"), "{state}");
+    let caller = state.lines().find(|line| line.starts_with("#1 ")).unwrap();
+    assert!(caller.starts_with("#1   function 1  0x") && caller.contains("  call "), "{state}");
+    // The bytes before and after the write
+    let bytes = ["memory", "0x100", "4", "--at"];
+    assert!(ask(&[&bytes[..], &[&tick(&write)]].concat()).contains("4c 00 00 00"));
+    assert!(ask(&["memory", "0x100", "4"]).contains("00000100  4e 00 00 00"));
+    let local = ask(&["find", "--local", "1", "--before", &tick(&write)]);
+    assert!(local.contains("i32.mul") || local.contains("i32.shl"), "{local}");
+    let caller = ask(&["find", "--caller", "--before", &tick(&write)]);
+    assert!(caller.contains("call"), "{caller}");
+    let start = ask(&["find", "--function", "store", "--before", &tick(&write)]);
+    let earlier = ask(&["find", "--function", "store", "--before", &tick(&start)]);
+    let again = ask(&["find", "--function", "store", "--after", &tick(&earlier)]);
+    assert!(start == again && start != earlier, "{start}{earlier}{again}");
+    let global = ask(&["find", "--global", "0", "--after", "0"]);
+    assert!(global.contains("global0 = "), "{global}");
+
+    // Offsets of the file: the store has instructions of its own, the constant
+    // before it has become a part of it.
+    let offset = |text: &str| text.split_whitespace().find(|word| word.starts_with("0x")).unwrap().to_owned();
+    let store = u32::from_str_radix(&offset(&write)[2..], 16).unwrap();
+    let find = |offset: u32| ask(&["find", "--offset", &format!("{offset:#x}")]);
+    // The address is put into a slot first, as a part of the store.
+    let own = find(store);
+    assert_eq!(offset(&own), offset(&write));
+    assert_eq!(tick(&own).parse::<u64>().unwrap() + 1, tick(&write).parse().unwrap(), "{own}{write}");
+    let merged = find(store - 2);
+    assert!(merged.contains("no instruction of its own") && merged.contains(&offset(&write)), "{merged}");
+    assert!(find(3).contains("there is no code"));
+
+    assert!(ask(&["find", "--memory", "0"]).contains("nothing was found"));
+    assert!(ask(&["find", "--local", "7:0"]).contains("does not exist"));
+    assert!(ask(&["find", "--function", "other"]).contains("no function has other"));
+    assert!(ask(&["state", "--at", "1_000_000"]).contains("the recording ends at tick"));
+    assert!(ask(&["memory", "0xffff", "2"]).contains("the memory has 0x10000 bytes"));
+}
+
+/// Two functions have the same name, as static functions of C files do.
+#[test]
+fn equal_names_mean_all_functions() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name).display().to_string();
+    // The name section is added by hand, because the text format refuses it.
+    let text = r#"(module (func) (func) (func (export "_start") (call 1) (call 0)))"#;
+    let mut module = wat::parse_str(text).unwrap();
+    let names = [&b"\x04name\x01\x0d\x02"[..], b"\x00\x04init", b"\x01\x04init"].concat();
+    module.extend([0, names.len() as u8]);
+    module.extend(names);
+    fs::write(path("test.wasm"), module).unwrap();
+    let recording = run(&["record", "--output", &path("test.hsr"), &path("test.wasm")], "");
+    assert!(recording.status.success(), "{}", String::from_utf8_lossy(&recording.stderr));
+    let ask = |tick: &str| {
+        let answer = run(&["find", &path("test.hsr"), "--function", "init", "--after", tick], "").stdout;
+        String::from_utf8(answer).unwrap().split_whitespace().nth(1).unwrap().to_owned()
+    };
+    let first = ask("0");
+    assert_eq!((first.as_str(), ask(&first).as_str()), ("2", "5"));
+}
+
+/// A terminal must not obey the names in a file.
+#[test]
+fn errors_contain_no_control_characters() {
+    let folder = tempfile::tempdir().unwrap();
+    let module = folder.path().join("test.wasm").display().to_string();
+    let text = r#"(module (import "\1b]0;owned\07" "m" (memory 1)) (func (export "_start")))"#;
+    fs::write(&module, wat::parse_str(text).unwrap()).unwrap();
+    let output = folder.path().join("test.hsr").display().to_string();
+    let error = run(&["record", "--output", &output, &module], "").stderr;
+    let error = String::from_utf8(error).unwrap();
+    assert!(error.contains("owned") && !error.trim_end().contains(char::is_control), "{error:?}");
+}

@@ -1,13 +1,14 @@
 //! Runs a recording again. No function outside the machine is called.
 
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hs_vm::{CallError, StateError};
+use hs_vm::{CallError, Probe, StateError};
 
 use crate::hash::Pages;
-use crate::open::Events;
+use crate::open::{Events, SavedPages, pages_size};
 use crate::program::{Program, Stop};
-use crate::{Event, Hash, Outcome, PAGE, PageRuns, Recording};
+use crate::{Event, Hash, Outcome, PAGE, PageRuns, Recording, SavedState};
 
 /// Why a replay cannot go on.
 #[derive(Debug, thiserror::Error)]
@@ -83,7 +84,7 @@ impl<'a> ReplayedCall<'a> {
 }
 
 /// A program that takes the results of host functions from a recording.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Replay<'r> {
     recording: &'r Recording,
     /// The program. Reading it is always possible; run it with
@@ -92,6 +93,8 @@ pub struct Replay<'r> {
     /// The segment that `events` belongs to
     segment: Option<usize>,
     events: Events,
+    /// The event of a call before which a probe stopped
+    pending: Option<Event>,
 }
 
 impl<'r> Replay<'r> {
@@ -100,13 +103,24 @@ impl<'r> Replay<'r> {
     pub fn new(recording: &'r Recording) -> Self {
         let mut program = recording.initial().clone();
         clear_written(&mut program);
-        Self { recording, program, segment: None, events: Events::default() }
+        Self { recording, program, segment: None, events: Events::default(), pending: None }
     }
 
     /// The current tick.
     #[must_use]
     pub fn tick(&self) -> u64 {
         self.program.machine.tick()
+    }
+
+    /// Bytes of memory that a copy of this state needs, about.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        let store = &self.program.machine.store;
+        let limits = store.limits();
+        let memories = (0..store.memories() as u32).filter_map(|address| store.memory(address));
+        let memories: usize = memories.map(|memory| memory.bytes().len()).sum();
+        let tables = if store.has_tables() { limits.table_entries as usize * 8 } else { 0 };
+        (1 << 20) + limits.stack_slots as usize * 8 + memories + tables + self.events.size()
     }
 
     /// Goes to the end of a segment with the help of its snapshot.
@@ -116,36 +130,49 @@ impl<'r> Replay<'r> {
     /// Returns [`ReplayError`] if a snapshot cannot be read. The replay must
     /// not be used any more then.
     pub fn restore(&mut self, segment: usize) -> Result<(), ReplayError> {
-        let last = self.recording.snapshot(segment)?;
-        self.program.restore(&last.state)?;
-        let complete = |index: &usize| self.recording.segment(*index).is_some_and(|found| found.complete);
+        let recording = self.recording;
+        let complete = |index: &usize| recording.segment(*index).is_some_and(|found| found.complete);
         let first = (0..=segment).rev().find(complete);
-        let store = &mut self.program.machine.store;
-        let initial = &self.recording.initial().machine.store;
-        for address in 0..store.memories() as u32 {
-            let Some(memory) = store.memory_mut(address) else { continue };
-            memory.clear();
-            if let (None, Some(initial)) = (first, initial.memory(address)) {
-                memory.write(0, initial.bytes()).map_err(|_| StateError("the size of a memory"))?;
+        let initial = &recording.initial().machine.store;
+        // From the last snapshot back, so that each page is written once.
+        let mut done: Vec<Vec<bool>> = Vec::new();
+        let mut end = segment + 1;
+        while end > first.unwrap_or(0) {
+            let (start, snapshots) = load_group(recording, first.unwrap_or(0), end, segment)?;
+            if end == segment + 1 {
+                let (state, _) = snapshots.last().ok_or(StateError("a snapshot"))?;
+                let state: SavedState = postcard::from_bytes(state)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                let expected = recording.segment(segment).ok_or(StateError("a snapshot"))?;
+                if state.machine.memory_pages != expected.memory_pages || state.machine.tick != expected.end {
+                    return Err(StateError("the snapshot belongs to another segment").into());
+                }
+                self.program.restore(&state)?;
+                for address in 0..self.program.machine.store.memories() as u32 {
+                    let Some(memory) = self.program.machine.store.memory_mut(address) else { continue };
+                    memory.clear();
+                    if let (None, Some(initial)) = (first, initial.memory(address)) {
+                        memory.write(0, initial.bytes()).map_err(|_| StateError("the size of a memory"))?;
+                    }
+                    done.push(vec![false; memory.tracked_pages() as usize]);
+                }
             }
-        }
-        for index in first.unwrap_or(0)..=segment {
-            let earlier;
-            let snapshot = if index == segment {
-                &last
-            } else {
-                earlier = self.recording.snapshot(index)?;
-                &earlier
-            };
-            for (memory, page, bytes) in snapshot.pages() {
-                let memory = store.memory_mut(memory as u32);
-                memory
-                    .and_then(|memory| memory.write(page * PAGE as u32, bytes).ok())
-                    .ok_or(StateError("the size of a memory"))?;
+            for (memory, page, bytes) in snapshots.iter().rev().flat_map(|(_, pages)| pages.iter()) {
+                let done = done.get_mut(memory).and_then(|done| done.get_mut(page as usize));
+                let done = done.ok_or(StateError("the size of a memory"))?;
+                if !*done {
+                    *done = true;
+                    let memory = self.program.machine.store.memory_mut(memory as u32);
+                    memory
+                        .and_then(|memory| memory.write(page * PAGE as u32, bytes).ok())
+                        .ok_or(StateError("the size of a memory"))?;
+                }
             }
+            end = start;
         }
         clear_written(&mut self.program);
         self.segment = None;
+        self.pending = None;
         Ok(())
     }
 
@@ -169,17 +196,48 @@ impl<'r> Replay<'r> {
     pub fn run_with(
         &mut self,
         tick: u64,
+        observe: impl FnMut(&ReplayedCall<'_>) -> io::Result<()>,
+    ) -> Result<(), ReplayError> {
+        self.run(tick, &mut (), observe)
+    }
+
+    /// The same as [`Self::advance`], and shows every instruction and every
+    /// write of a host function to a probe. The run ends early if the probe
+    /// wants it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::advance`].
+    pub fn run_probed<P: Probe>(&mut self, tick: u64, probe: &mut P) -> Result<(), ReplayError> {
+        self.run(tick, probe, |_| Ok(()))
+    }
+
+    fn run<P: Probe>(
+        &mut self,
+        tick: u64,
+        probe: &mut P,
         mut observe: impl FnMut(&ReplayedCall<'_>) -> io::Result<()>,
     ) -> Result<(), ReplayError> {
         let limit = tick.min(self.recording.end());
         loop {
-            match self.program.advance(limit).map_err(|_| self.diverged(Mismatch::End))? {
+            // A call before which a probe stopped is still waiting.
+            if self.tick() >= limit {
+                return Ok(());
+            }
+            match self.program.advance_probed(limit, probe).map_err(|_| self.diverged(Mismatch::End))? {
                 Stop::Limit => return Ok(()),
                 Stop::Returned if self.tick() == self.recording.end() => return Ok(()),
                 Stop::Host(call) => {
-                    let event = self.next_event()?;
+                    let event = match self.pending.take() {
+                        Some(event) => event,
+                        None => self.next_event()?,
+                    };
                     if event.tick != self.tick() || event.import != call.id {
                         return Err(self.diverged(Mismatch::Call));
+                    }
+                    if P::ACTIVE && self.stops(&event, call.instance, probe) {
+                        self.pending = Some(event);
+                        return Ok(());
                     }
                     observe(&ReplayedCall {
                         recording: self.recording,
@@ -191,6 +249,15 @@ impl<'r> Replay<'r> {
                 Stop::Returned | Stop::Trapped(_) => return Err(self.diverged(Mismatch::End)),
             }
         }
+    }
+
+    fn stops<P: Probe>(&self, event: &Event, instance: u32, probe: &mut P) -> bool {
+        let Some(memory) = self.program.machine.store.memory_of(instance) else { return false };
+        let mut stop = false;
+        for (address, bytes) in event.writes.iter() {
+            stop |= probe.host_write(event.tick, memory, address, bytes.len());
+        }
+        stop
     }
 
     fn diverged(&self, reason: Mismatch) -> ReplayError {
@@ -241,6 +308,71 @@ impl<'r> Replay<'r> {
         };
         if same { Ok(()) } else { Err(self.diverged(Mismatch::End)) }
     }
+}
+
+/// Most bytes of the pages that are loaded at the same time.
+const GROUP: u64 = 512 << 20;
+/// Below this size starting threads takes longer than loading.
+const SMALL: u64 = 2 << 20;
+/// Most threads that load snapshots.
+const LOADERS: usize = 8;
+
+/// The encoded state and the pages of a snapshot.
+type Loaded = (Vec<u8>, SavedPages);
+
+/// Loads the snapshots before `end`, but none before `first`. Returns the
+/// number of the first loaded one. Reading and expanding them takes most of
+/// the time of a restore, so it happens on several threads.
+///
+/// Only the last state of the whole chain is needed, so all others are empty.
+fn load_group(
+    recording: &Recording,
+    first: usize,
+    end: usize,
+    last: usize,
+) -> io::Result<(usize, Vec<Loaded>)> {
+    let mut start = end;
+    let mut size = 0;
+    while start > first {
+        let more = recording.segment(start - 1).map_or(0, pages_size);
+        if size + more > GROUP && start < end {
+            break;
+        }
+        size += more;
+        start -= 1;
+    }
+    let threads = LOADERS.min(end - start).min(std::thread::available_parallelism().map_or(1, usize::from));
+    let load = |index| {
+        let (state, pages) = recording.snapshot_parts(index)?;
+        io::Result::Ok((if index == last { state } else { Vec::new() }, pages))
+    };
+    if threads < 2 || size < SMALL {
+        return Ok((start, (start..end).map(load).collect::<Result<_, _>>()?));
+    }
+    let next = AtomicUsize::new(start);
+    let work = || {
+        let mut loaded = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= end {
+                return Ok(loaded);
+            }
+            loaded.push((index, load(index)?));
+        }
+    };
+    let results: Vec<io::Result<Vec<(usize, Loaded)>>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    let mut all = Vec::new();
+    for result in results {
+        all.extend(result?);
+    }
+    all.sort_unstable_by_key(|(index, _)| *index);
+    Ok((start, all.into_iter().map(|(_, snapshot)| snapshot).collect()))
 }
 
 fn clear_written(program: &mut Program) {

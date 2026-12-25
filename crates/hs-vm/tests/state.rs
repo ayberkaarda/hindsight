@@ -42,6 +42,28 @@ fn try_state(used: &mut Machine, state: &State) -> bool {
     accepted
 }
 
+/// Frames at the same place would let a small file name any number of locals.
+#[test]
+fn frames_must_follow_from_the_calls() {
+    let mut deep = machine();
+    while deep.frames().len() < 4 {
+        assert_eq!(deep.run(deep.tick() + 1), Exit::Limit);
+    }
+    let state = deep.state();
+    assert!(machine().restore(&state).is_ok());
+    for frame in 1..state.frames.len() {
+        for change in [-1, 1] {
+            let mut changed = state.clone();
+            let base = &mut changed.frames[frame].return_base;
+            *base = base.wrapping_add_signed(change);
+            assert!(machine().restore(&changed).is_err(), "frame {frame} moved by {change}");
+        }
+    }
+    let mut repeated = state.clone();
+    repeated.frames.insert(1, repeated.frames[1]);
+    assert!(machine().restore(&repeated).is_err());
+}
+
 #[test]
 fn a_changed_state_is_refused_or_runs() {
     let mut used = machine();

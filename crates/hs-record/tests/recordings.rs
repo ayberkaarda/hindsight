@@ -11,7 +11,7 @@ use hs_record::{
     Guest, Host, Meta, Mismatch, OpenError, Options, Outcome, Recording, Replay, ReplayError, Reply, Spacing,
     Summary, record, verify,
 };
-use hs_vm::{Limits, Trap};
+use hs_vm::{Limits, Probe, Step, Trap};
 
 /// `next` writes a new number to the address and returns another one, `exit`
 /// ends the program.
@@ -289,6 +289,38 @@ fn other_versions_are_refused_and_left_alone() {
     assert!(matches!(open(12), OpenError::EngineVersion { found: 99 }));
 }
 
+/// Large snapshots are loaded on several threads.
+#[test]
+fn large_states_are_restored() {
+    // Writes 60 pages of 64 KiB in changing order, many of them repeatedly.
+    let text = r#"(module (memory 61) (func (export "_start") (local $i i32) (local $at i32)
+        (loop $again
+            (local.set $at (i32.and (i32.mul (local.get $i) (i32.const 4099)) (i32.const 0x3bffff)))
+            (memory.fill (local.get $at) (local.get $i) (i32.const 5000))
+            (i32.store (local.get $at) (i32.mul (local.get $i) (i32.const 0x9e3779b1)))
+            (br_if $again (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 9000))))))"#;
+    let limits = Limits { memory_pages: 61, ..meta().limits };
+    let folder = TempFolder(std::env::temp_dir().join(format!("hindsight-{}-large", std::process::id())));
+    fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("test.hsr");
+    let spacing = Spacing { least: 3_000, most: 3_000, per_page: 1 };
+    let module = wat::parse_str(text).unwrap();
+    let out = fs::File::create(&path).unwrap();
+    let options = Options { spacing, stop: None };
+    record(&module, &Meta { limits, ..meta() }, &mut Numbers::default(), out, options).unwrap();
+    let recording = Recording::open(&path).unwrap();
+    assert!(recording.len() > 15);
+    let mut forward = Replay::new(&recording);
+    let mut used = Replay::new(&recording);
+    for index in 0..recording.len() {
+        forward.advance(recording.segment(index).unwrap().end).unwrap();
+        used.restore(index).unwrap();
+        assert_eq!(used.program.state(), forward.program.state());
+        let bytes = |replay: &Replay<'_>| replay.program.machine.store.memory(0).unwrap().bytes().to_vec();
+        assert!(bytes(&used) == bytes(&forward), "segment {index}");
+    }
+}
+
 /// Replaces the content of a chunk and corrects the checksum.
 fn with_chunk(bytes: &[u8], borders: &[usize], chunk: usize, content: &[u8]) -> Vec<u8> {
     let tag = &bytes[borders[chunk]..][..4];
@@ -321,6 +353,56 @@ fn verify_finds_invented_events() {
         assert_eq!(recording.damage(), None);
         assert!(verify(&recording).is_err(), "segment {segment}");
     }
+}
+
+/// Ticks near the end of the numbers would overflow in every sum.
+#[test]
+fn an_impossible_clock_is_refused() {
+    let recorded = recorded("clock", &rounds(""), CLOSE);
+    let bytes = fs::read(&recorded.path).unwrap();
+    let borders = borders(&bytes);
+    let mut segment = Recording::open(&recorded.path).unwrap().segment(0).unwrap().clone();
+    segment.end = u64::MAX - 5;
+    let content = postcard::to_stdvec(&segment).unwrap();
+    fs::write(&recorded.path, with_chunk(&bytes, &borders, 4, &content)).unwrap();
+    let recording = Recording::open(&recorded.path).unwrap();
+    assert!(recording.damage().is_some());
+    assert_eq!(recording.len(), 0);
+}
+
+/// Stops before each write of a host function.
+struct HostWrites(Vec<u64>);
+
+impl Probe for HostWrites {
+    fn step(&mut self, _: &Step<'_>) -> bool {
+        false
+    }
+
+    fn host_write(&mut self, tick: u64, _: u32, _: u32, _: usize) -> bool {
+        let new = !self.0.contains(&tick);
+        if new {
+            self.0.push(tick);
+        }
+        new
+    }
+}
+
+#[test]
+fn a_probe_stops_before_a_host_function() {
+    let recorded = recorded("probe", &rounds(""), CLOSE);
+    let recording = Recording::open(&recorded.path).unwrap();
+    let mut replay = Replay::new(&recording);
+    let mut probe = HostWrites(Vec::new());
+    while replay.tick() < recording.end() {
+        replay.run_probed(recording.end(), &mut probe).unwrap();
+        let tick = replay.tick();
+        replay.advance(tick).unwrap();
+        assert_eq!(replay.tick(), tick);
+    }
+    assert_eq!(probe.0.len(), 120);
+    let mut direct = Replay::new(&recording);
+    direct.advance(recording.end()).unwrap();
+    assert_eq!(replay.program.state(), direct.program.state());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 A time-travel debugger for WebAssembly programs. Record a program once, then move through its execution in both directions and ask who last wrote a value.
 
-**Status: under construction.** The virtual machine runs WebAssembly 2.0 programs without SIMD, counts every instruction and can stop at any of them. A run can be recorded and replayed bit for bit, on Windows and on Linux. Moving backwards and the interface follow.
+**Status: under construction.** The virtual machine runs WebAssembly 2.0 programs without SIMD, counts every instruction and can stop at any of them. A run can be recorded and replayed bit for bit, on Windows and on Linux. Searches go backwards from any moment to the instruction that wrote a value. Source lines and the interface follow.
 
 ## Build
 
@@ -24,6 +24,19 @@ cargo run --release -p hs-cli -- info program.hsr
 
 Programs are WebAssembly files for WASI preview 1, for example from `cargo build --target wasm32-wasip1`. A program sees only the directories given with `--dir` and the variables given with `--env`.
 
+## Go back in time
+
+```sh
+hindsight state program.hsr --at 1200 --locals        # functions, parameters and locals
+hindsight memory program.hsr 0x100 16 --at 1200       # bytes
+hindsight find program.hsr --memory 0x100:4           # last write to these bytes
+hindsight find program.hsr --local 1 --before 1200    # last write to a local
+hindsight find program.hsr --function parse --before 1200
+hindsight find program.hsr --caller --before 1200
+```
+
+A moment is the number of executed instructions. `--after` searches forwards. [How it works and how fast it is](docs/internals/time-travel.md).
+
 **A recording contains everything the program read**, also secrets. Look at it like that before you share it.
 
 This is a debugger, not a sandbox for hostile programs in production.
@@ -33,6 +46,7 @@ This is a debugger, not a sandbox for hostile programs in production.
 - [Decisions with alternatives](docs/adr)
 - [Small decisions](docs/DECISIONS.md)
 - [How the interpreter works](docs/internals/interpreter.md)
+- [Time travel](docs/internals/time-travel.md)
 - [The recording file](docs/format/hsr.md)
 - [Results of the official WebAssembly test suite](docs/testsuite.md)
 - [Version report](docs/versions.md)

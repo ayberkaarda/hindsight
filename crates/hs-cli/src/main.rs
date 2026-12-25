@@ -1,5 +1,6 @@
 //! The `hindsight` command.
 
+mod query;
 mod record;
 mod replay;
 
@@ -27,6 +28,12 @@ enum Command {
     Replay(replay::Replay),
     /// Show what a recording contains.
     Info(replay::Info),
+    /// Show the functions that are being executed at a tick.
+    State(query::State),
+    /// Show bytes in the memory of the program at a tick.
+    Memory(query::Memory),
+    /// Find the last write or call before a tick, or the first one after it.
+    Find(query::Find),
     /// Open the interface on the loopback address.
     Serve(Serve),
 }
@@ -80,6 +87,10 @@ enum CliError {
     #[error(transparent)]
     Record(#[from] hs_record::RecordError),
     #[error(transparent)]
+    Query(#[from] hs_query::QueryError),
+    #[error("{0}")]
+    Question(String),
+    #[error(transparent)]
     Replay(#[from] hs_record::ReplayError),
 }
 
@@ -93,6 +104,9 @@ fn main() -> ExitCode {
         Command::Record(options) => record::record(options),
         Command::Replay(options) => replay::replay(&options),
         Command::Info(options) => replay::info(&options),
+        Command::State(options) => query::state(&options),
+        Command::Memory(options) => query::memory(&options),
+        Command::Find(options) => query::find(&options),
         Command::Serve(options) => serve(&options),
     };
     match result {
@@ -113,7 +127,9 @@ fn report(error: &CliError) {
         line.push_str(&next.to_string());
         cause = next.source();
     }
-    eprintln!("{line}");
+    // Names from a hostile file can be part of an error.
+    let lines: Vec<_> = line.lines().map(replay::printable).collect();
+    eprintln!("{}", lines.join("\n"));
 }
 
 fn serve(options: &Serve) -> Result<(), CliError> {

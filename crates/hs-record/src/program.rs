@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use hs_vm::{
     CallError, Exit, Export, Extern, ExternType, HostCall, Limits, LinkError, Machine, Module, ModuleError,
-    StateError, Store, Trap,
+    Probe, StateError, Store, Trap,
 };
 
 use crate::SavedState;
@@ -104,8 +104,18 @@ impl Program {
     /// Returns [`CallError`] if the main function cannot be called. This does
     /// not happen for a program made by [`Self::new`].
     pub fn advance(&mut self, limit: u64) -> Result<Stop, CallError> {
+        self.advance_probed(limit, &mut ())
+    }
+
+    /// The same, and shows every instruction to a probe. If the probe stops
+    /// the program, the result is [`Stop::Limit`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::advance`].
+    pub fn advance_probed<P: Probe>(&mut self, limit: u64, probe: &mut P) -> Result<Stop, CallError> {
         loop {
-            return Ok(match self.machine.run(limit) {
+            return Ok(match self.machine.run_probed(limit, probe) {
                 Exit::Limit => Stop::Limit,
                 Exit::Host(call) => Stop::Host(call),
                 Exit::Trapped(trap) => Stop::Trapped(trap),

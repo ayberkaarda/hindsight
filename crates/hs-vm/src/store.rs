@@ -453,6 +453,12 @@ impl Store {
         self.instances.get(instance as usize)?.memory
     }
 
+    /// Whether there is a table.
+    #[must_use]
+    pub fn has_tables(&self) -> bool {
+        !self.tables.is_empty()
+    }
+
     /// Number of memories.
     #[must_use]
     pub fn memories(&self) -> usize {

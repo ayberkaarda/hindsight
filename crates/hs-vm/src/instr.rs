@@ -151,7 +151,7 @@ macro_rules! define {
 
             /// The shape and the text name of a regular operation.
             #[must_use]
-            pub fn describe(self) -> (Shape, &'static str) {
+            pub const fn describe(self) -> (Shape, &'static str) {
                 match self {
                     $(Self::$c => (Shape::Binary, $cn), Self::$ci => (Shape::BinaryImm, $cn),
                       Self::$cb => (Shape::Branch, $cn), Self::$cbi => (Shape::BranchImm, $cn),)*
@@ -168,7 +168,7 @@ macro_rules! define {
 
             /// The width of the memory access of a load or store.
             #[must_use]
-            pub fn access_width(self) -> Option<u32> {
+            pub const fn access_width(self) -> Option<u32> {
                 match self {
                     $(Self::$l => Some($lw),)*
                     $(Self::$s => Some($sw),)*

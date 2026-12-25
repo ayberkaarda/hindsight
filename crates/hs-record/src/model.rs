@@ -170,6 +170,8 @@ pub struct Segment {
     pub end: u64,
     /// Number of events from `start` up to `end`
     pub events: u64,
+    /// Number of pages of 64 KiB of each memory at the end
+    pub memory_pages: Vec<u32>,
     /// Pages written in this part, for each memory
     pub written: Vec<PageRuns>,
     /// Whether the snapshot at the end holds the complete memory

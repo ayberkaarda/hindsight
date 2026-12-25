@@ -101,30 +101,41 @@ pub struct Recording {
 pub struct Snapshot {
     /// The state without memory
     pub state: SavedState,
-    pages: Vec<PageRuns>,
-    content: Vec<u8>,
-    /// Where the pages begin in `content`
-    first: usize,
+    pages: SavedPages,
 }
 
 impl Snapshot {
     /// The saved pages with the number of their memory, ascending.
     pub fn pages(&self) -> impl Iterator<Item = (usize, u32, &[u8])> {
+        self.pages.iter()
+    }
+}
+
+/// The pages of a snapshot.
+#[derive(Debug)]
+pub(crate) struct SavedPages {
+    runs: Vec<PageRuns>,
+    content: Vec<u8>,
+}
+
+impl SavedPages {
+    pub fn iter(&self) -> impl Iterator<Item = (usize, u32, &[u8])> {
         let places = self
-            .pages
+            .runs
             .iter()
             .enumerate()
             .flat_map(|(memory, runs)| runs.pages().map(move |page| (memory, page)));
         places
-            .zip(self.content[self.first..].as_chunks::<PAGE>().0)
+            .zip(self.content.as_chunks::<PAGE>().0)
             .map(|((memory, page), bytes)| (memory, page, &bytes[..]))
     }
 }
 
 /// The events of a segment, decoded one after the other.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Events {
-    bytes: Vec<u8>,
+    /// Shared, because states are copied often
+    bytes: Arc<Vec<u8>>,
     position: usize,
     /// Number of events read so far
     pub taken: u64,
@@ -138,6 +149,10 @@ impl Events {
             self.taken += 1;
             event
         }))
+    }
+
+    pub fn size(&self) -> usize {
+        self.bytes.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -278,43 +293,57 @@ impl Recording {
     /// Returns an error if there is no such segment or the file has changed
     /// or cannot be decoded.
     pub fn snapshot(&self, index: usize) -> io::Result<Snapshot> {
-        let entry = self.entries.get(index).ok_or_else(|| invalid("there is no such segment"))?;
-        let limits = self.meta.limits;
-        // A number takes at most ten bytes.
-        let mut head = (1 << 24) + u64::from(limits.stack_slots) * 10;
-        if !self.initial.state().machine.tables.is_empty() {
-            head += u64::from(limits.table_entries) * 10;
-        }
-        let memory = u64::from(limits.memory_pages) * WASM_PAGE as u64;
-        let content = chunk::expand(&self.load(entry.snapshot)?, head + memory)?;
-        let (length, rest) = content.split_first_chunk().ok_or_else(|| invalid(DAMAGED))?;
-        let length = u64::from_le_bytes(*length);
-        if length > head {
-            return Err(invalid(DAMAGED));
-        }
-        let encoded = rest.get(..length as usize).ok_or_else(|| invalid(DAMAGED))?;
-        let (state, pages): (SavedState, Vec<PageRuns>) =
-            postcard::from_bytes(encoded).map_err(|_| invalid(DAMAGED))?;
-        let sizes = &state.machine.memory_pages;
-        let fits = sizes.len() == pages.len()
-            && sizes.iter().zip(&pages).all(|(size, runs)| {
-                size.checked_mul((WASM_PAGE / PAGE) as u32).is_some_and(|size| runs.is_valid(size))
-            });
-        let first = 8 + length as usize;
-        if !fits
-            || state.machine.tick != entry.segment.end
-            || pages.iter().map(|runs| runs.len() as u64 * PAGE as u64).sum::<u64>()
-                != (content.len() - first) as u64
-        {
+        let (state, pages) = self.snapshot_parts(index)?;
+        let state: SavedState = postcard::from_bytes(&state).map_err(|_| invalid(DAMAGED))?;
+        let segment = &self.entry(index)?.segment;
+        if state.machine.memory_pages != segment.memory_pages || state.machine.tick != segment.end {
             return Err(invalid("a snapshot does not fit its segment"));
         }
-        Ok(Snapshot { state, pages, content, first })
+        Ok(Snapshot { state, pages })
+    }
+
+    /// The encoded state and the pages of a snapshot. A long chain of
+    /// snapshots needs only the pages of the earlier ones.
+    pub(crate) fn snapshot_parts(&self, index: usize) -> io::Result<(Vec<u8>, SavedPages)> {
+        let segment = &self.entry(index)?.segment;
+        let sizes = segment.memory_pages.iter().map(|size| size * (WASM_PAGE / PAGE) as u32);
+        // A number takes at most ten bytes, and two runs never touch.
+        let most_state = state_size(&self.initial, self.meta.limits);
+        let most_runs = 100 + sizes.clone().map(|size| u64::from(size) * 5 + 20).sum::<u64>();
+        let limit = 16 + most_state + most_runs + pages_size(segment);
+        let mut content = chunk::expand(&self.load(self.entry(index)?.snapshot)?, limit)?;
+
+        let damaged = || invalid(DAMAGED);
+        let (lengths, rest) = content.as_chunks::<8>().0.split_first_chunk::<2>().ok_or_else(damaged)?;
+        let _ = rest;
+        let [state, runs] = lengths.map(u64::from_le_bytes);
+        if state > most_state || runs > most_runs {
+            return Err(damaged());
+        }
+        let (state, runs) = (16..16 + state as usize, 16 + state as usize..16 + (state + runs) as usize);
+        let first = runs.end;
+        let runs = content.get(runs).ok_or_else(damaged)?;
+        let runs: Vec<PageRuns> = postcard::from_bytes(runs).map_err(|_| damaged())?;
+        let fits = runs.len() == segment.memory_pages.len()
+            && sizes.zip(&runs).all(|(size, runs)| runs.is_valid(size))
+            && runs.iter().map(|runs| runs.len() as u64 * PAGE as u64).sum::<u64>()
+                == (content.len() - first) as u64;
+        if !fits {
+            return Err(invalid("a snapshot does not fit its segment"));
+        }
+        let state = content[state].to_vec();
+        content.drain(..first);
+        Ok((state, SavedPages { runs, content }))
+    }
+
+    fn entry(&self, index: usize) -> io::Result<&Entry> {
+        self.entries.get(index).ok_or_else(|| invalid("there is no such segment"))
     }
 
     pub(crate) fn events(&self, index: usize) -> io::Result<Events> {
         let entry = self.entries.get(index).ok_or_else(|| invalid("there is no such segment"))?;
         let bytes = chunk::expand(&self.load(entry.events)?, LARGEST_EVENTS)?;
-        Ok(Events { bytes, position: 0, taken: 0 })
+        Ok(Events { bytes: Arc::new(bytes), position: 0, taken: 0 })
     }
 
     fn load(&self, place: Place) -> io::Result<Vec<u8>> {
@@ -328,6 +357,34 @@ impl Recording {
             return Err(invalid("the file has changed since it was opened"));
         }
         Ok(content)
+    }
+}
+
+/// Most bytes of an encoded state.
+fn state_size(initial: &Program, limits: Limits) -> u64 {
+    let state = initial.state().machine;
+    let flags = state.dropped_data.iter().chain(&state.dropped_elements);
+    let mut size = (1 << 16)
+        + u64::from(limits.stack_slots) * 10
+        + u64::from(limits.call_depth) * 15
+        + state.globals.len() as u64 * 10
+        + flags.map(|flags| flags.len() as u64 + 10).sum::<u64>();
+    if !state.tables.is_empty() {
+        size += u64::from(limits.table_entries) * 10;
+    }
+    size
+}
+
+/// The clock of a real run never gets here, and sums of ticks cannot overflow.
+const LAST_TICK: u64 = 1 << 62;
+
+/// Most bytes of the pages in the snapshot at the end of a segment.
+pub(crate) fn pages_size(segment: &Segment) -> u64 {
+    if segment.complete {
+        segment.memory_pages.iter().map(|size| u64::from(*size) * WASM_PAGE as u64).sum()
+    } else {
+        // Only written pages can have changed.
+        segment.written.iter().map(|runs| runs.len() as u64 * PAGE as u64).sum()
     }
 }
 
@@ -422,7 +479,6 @@ impl<R: Read> Scan<R> {
         outcome: &mut Option<Outcome>,
     ) -> io::Result<Option<Damage>> {
         let memories = initial.machine.store.memories();
-        let pages = limits.memory_pages * (WASM_PAGE / PAGE) as u32;
         let mut end = 0;
         let mut chain = 0;
         // Where the segment begins that is being read
@@ -460,9 +516,16 @@ impl<R: Read> Scan<R> {
             };
             let fits = events.kind == Kind::Events
                 && segment.start == end
-                && segment.end >= segment.start
+                && (segment.start..=LAST_TICK).contains(&segment.end)
                 && segment.written.len() == memories
-                && segment.written.iter().all(|runs| runs.is_valid(pages));
+                && segment.memory_pages.len() == memories
+                && segment.memory_pages.iter().map(|size| u64::from(*size)).sum::<u64>()
+                    <= u64::from(limits.memory_pages)
+                && segment
+                    .written
+                    .iter()
+                    .zip(&segment.memory_pages)
+                    .all(|(runs, size)| runs.is_valid(size * (WASM_PAGE / PAGE) as u32));
             if !fits {
                 return damage(offset, "a segment does not follow the one before");
             }

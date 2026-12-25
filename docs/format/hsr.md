@@ -32,8 +32,8 @@ Every chunk has the same frame:
 | `META` | postcard: program name, arguments, environment, directory names, limits |
 | `MODL` | zstd: the module file |
 | `EVNT` | zstd: one postcard value for each event of the segment |
-| `SNAP` | zstd: length of the head (8 bytes), head, pages |
-| `SEGM` | postcard: start and end tick, number of events, written pages, whether the snapshot is complete, state hash |
+| `SNAP` | zstd: length of the state and of the page list (8 bytes each), state, page list, pages |
+| `SEGM` | postcard: start and end tick, number of events, size of the memories, written pages, whether the snapshot is complete, state hash |
 | `DONE` | postcard: how the program ended |
 
 The types are in `crates/hs-record/src/model.rs` and `crates/hs-vm/src/state.rs`; postcard writes their fields in order.
@@ -48,7 +48,7 @@ A segment is the run between two snapshots. An event belongs to the segment in w
 
 ## Snapshots
 
-The head of a snapshot holds the state without memory: positions, frames, the used part of the stack, globals, tables and dropped segments. Then follow pages of 4 KiB:
+The state in a snapshot is the one without memory: positions, frames, the used part of the stack, globals, tables and dropped segments. Then follow pages of 4 KiB:
 
 - in a normal snapshot, the pages whose bytes changed since the snapshot before;
 - in a complete snapshot, all pages that are not zero.
