@@ -10,6 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 hs-diff = { path = "../crates/hs-diff" }
+hs-record = { path = "../crates/hs-record" }
 hs-vm = { path = "../crates/hs-vm" }
 libfuzzer-sys = "=0.4.13"
 
@@ -23,6 +24,13 @@ bench = false
 [[bin]]
 name = "compare"
 path = "fuzz_targets/compare.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recording"
+path = "fuzz_targets/recording.rs"
 test = false
 doc = false
 bench = false

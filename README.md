@@ -2,7 +2,7 @@
 
 A time-travel debugger for WebAssembly programs. Record a program once, then move through its execution in both directions and ask who last wrote a value.
 
-**Status: under construction.** The virtual machine runs WebAssembly 2.0 programs without SIMD, counts every instruction and can stop at any of them. Nothing can be recorded yet.
+**Status: under construction.** The virtual machine runs WebAssembly 2.0 programs without SIMD, counts every instruction and can stop at any of them. A run can be recorded and replayed bit for bit, on Windows and on Linux. Moving backwards and the interface follow.
 
 ## Build
 
@@ -14,11 +14,26 @@ just check
 cargo run -p hs-cli -- serve
 ```
 
+## Record and replay
+
+```sh
+cargo run --release -p hs-cli -- record --dir ./data::/data program.wasm argument
+cargo run --release -p hs-cli -- replay --verify program.hsr
+cargo run --release -p hs-cli -- info program.hsr
+```
+
+Programs are WebAssembly files for WASI preview 1, for example from `cargo build --target wasm32-wasip1`. A program sees only the directories given with `--dir` and the variables given with `--env`.
+
+**A recording contains everything the program read**, also secrets. Look at it like that before you share it.
+
+This is a debugger, not a sandbox for hostile programs in production.
+
 ## Documents
 
 - [Decisions with alternatives](docs/adr)
 - [Small decisions](docs/DECISIONS.md)
 - [How the interpreter works](docs/internals/interpreter.md)
+- [The recording file](docs/format/hsr.md)
 - [Results of the official WebAssembly test suite](docs/testsuite.md)
 - [Version report](docs/versions.md)
 

@@ -11,3 +11,10 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-25 | Random programs come from `wasm-smith` and from an own generator. | `wasm-smith` covers the format, but its functions rarely run longer than twenty instructions. |
 | 2026-12-25 | Every computed NaN is canonical. | The bits differ between processors, and a recording must replay on another computer. |
 | 2026-12-25 | `hs-vm` is optimised in the development profile. | The official suite and the interpreter tests are too slow otherwise. Overflow checks stay on. |
+| 2026-12-25 | The reader checks the whole recording when it opens it. There is no separate table of contents. | One pass finds the segments and all damage. The planned file sizes are read in under a second. |
+| 2026-12-25 | Links in the directories of a program are never followed. | The place of a path follows from its text, so nothing leads out of the directory. Programs that need links do not work. |
+| 2026-12-25 | A program must have `_start`. Libraries cannot be recorded. | One way to start keeps the clock and the file simple. |
+| 2026-12-25 | Tables, globals and the used stack are stored completely in each snapshot. | They are small in compiled programs; only memory needs tracking of changes. |
+| 2026-12-25 | One read or write moves at most 16 MiB. | The recorder keeps every byte, and WASI allows shorter results. |
+| 2026-12-25 | A recording is not written into a directory that the program may change. | The program could damage its own recording. |
+| 2026-12-25 | Tables can have one million entries together, not ten. | A damaged file could otherwise ask for gigabytes. Compiled programs use a few thousand. |

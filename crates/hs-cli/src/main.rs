@@ -1,5 +1,8 @@
 //! The `hindsight` command.
 
+mod record;
+mod replay;
+
 use std::error::Error;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -18,6 +21,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Run a program and write a recording of it.
+    Record(record::Record),
+    /// Run a recording again and show what the program wrote.
+    Replay(replay::Replay),
+    /// Show what a recording contains.
+    Info(replay::Info),
     /// Open the interface on the loopback address.
     Serve(Serve),
 }
@@ -37,6 +46,41 @@ enum CliError {
     Runtime(#[source] io::Error),
     #[error("could not write to the terminal")]
     Output(#[source] io::Error),
+    #[error("could not read {path}")]
+    Read {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("could not create {path}")]
+    Create {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{0} exists already. Use --force to replace it")]
+    Exists(String),
+    #[error(
+        "the recording would be inside of {0}, where the program could change it. \
+         Choose another place with --output"
+    )]
+    Inside(String),
+    #[error("{path} cannot be opened")]
+    Open {
+        path: String,
+        #[source]
+        source: hs_record::OpenError,
+    },
+    #[error("the recording is incomplete, so it cannot be verified to its end")]
+    Incomplete,
+    #[error(transparent)]
+    Module(#[from] hs_vm::ModuleError),
+    #[error(transparent)]
+    Wasi(#[from] hs_wasi::WasiError),
+    #[error(transparent)]
+    Record(#[from] hs_record::RecordError),
+    #[error(transparent)]
+    Replay(#[from] hs_record::ReplayError),
 }
 
 fn main() -> ExitCode {
@@ -46,6 +90,9 @@ fn main() -> ExitCode {
         .with_writer(io::stderr)
         .init();
     let result = match cli.command {
+        Command::Record(options) => record::record(options),
+        Command::Replay(options) => replay::replay(&options),
+        Command::Info(options) => replay::info(&options),
         Command::Serve(options) => serve(&options),
     };
     match result {

@@ -136,6 +136,9 @@ fn compare(bytes: &[u8], input: &mut Unstructured<'_>) -> Result<Verdict, String
                 "{name}{arguments:x?}: small steps give {stepped:x?} instead of {result:x?}"
             ));
         }
+        if own.machine.state() != steps.machine.state() {
+            return Err(format!("{name}{arguments:x?}: small steps end in another state"));
+        }
         calls += 1;
         // After a trap the instances stay usable, so their state is compared too.
         for (name, export) in module.exports() {
@@ -196,6 +199,10 @@ struct Own {
     machine: Machine,
     instance: u32,
     step: u64,
+    /// Another machine for the same module. When a run in small steps stops,
+    /// the state sometimes moves there, and the run continues in it.
+    spare: Machine,
+    stops: u32,
 }
 
 impl Own {
@@ -218,7 +225,8 @@ impl Own {
             Err(error) => return Err(format!("cannot link: {error}")),
         };
         let start = store.start(instance);
-        let mut own = Self { machine: Machine::new(store), instance, step };
+        let machine = Machine::new(store);
+        let mut own = Self { spare: machine.clone(), machine, instance, step, stops: 0 };
         if let Some(start) = start {
             match own.run(start, &[])? {
                 Some(Err(trap)) => return Ok(Err(trap)),
@@ -227,6 +235,21 @@ impl Own {
             }
         }
         Ok(Ok(own))
+    }
+
+    fn move_state(&mut self) -> Result<(), String> {
+        let state = self.machine.state();
+        self.spare.restore(&state).map_err(|error| error.to_string())?;
+        for address in 0..self.machine.store.memories() as u32 {
+            let from = self.machine.store.memory(address).ok_or("no memory")?;
+            let to = self.spare.store.memory_mut(address).ok_or("no memory")?;
+            to.write(0, from.bytes()).map_err(|error| error.to_string())?;
+        }
+        if self.spare.state() != state {
+            return Err("the restored state differs".to_owned());
+        }
+        std::mem::swap(&mut self.machine, &mut self.spare);
+        Ok(())
     }
 
     fn run(&mut self, func: u32, arguments: &[u64]) -> Result<Option<Outcome>, String> {
@@ -240,7 +263,12 @@ impl Own {
             let limit = self.machine.tick().saturating_add(self.step).min(end);
             match self.machine.run(limit) {
                 Exit::Limit if self.machine.tick() == end => return Ok(None),
-                Exit::Limit if self.machine.tick() == limit => {}
+                Exit::Limit if self.machine.tick() == limit => {
+                    self.stops += 1;
+                    if self.stops.is_power_of_two() {
+                        self.move_state()?;
+                    }
+                }
                 Exit::Limit => return Err("stopped at the wrong tick".to_owned()),
                 Exit::Finished => return Ok(Some(Ok(self.machine.results(ty.results.len()).to_vec()))),
                 Exit::Trapped(Trap::UndefinedElement) => return Ok(Some(Err(Trap::TableOutOfBounds))),

@@ -1,0 +1,12 @@
+[package]
+name = "guests"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Compiled to WebAssembly, so it stays out of the main workspace.
+[workspace]
+
+[profile.release]
+debug = true

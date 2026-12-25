@@ -14,11 +14,18 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+hs-record.workspace = true
 hs-server.workspace = true
+hs-vm.workspace = true
+hs-wasi.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wat.workspace = true
 
 [lints]
 workspace = true
