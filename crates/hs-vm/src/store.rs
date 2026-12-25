@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::Trap;
 use crate::memory::Memory;
 use crate::module::{
@@ -12,7 +14,7 @@ use crate::module::{
 
 /// Limits that never depend on the machine, so that a program behaves the same
 /// everywhere.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     /// Largest size of all memories together, in pages of 64 KiB
     pub memory_pages: u32,
@@ -443,6 +445,12 @@ impl Store {
     #[must_use]
     pub fn memory(&self, address: u32) -> Option<&Memory> {
         self.memories.get(address as usize)
+    }
+
+    /// The address of the memory that an instance uses.
+    #[must_use]
+    pub fn memory_of(&self, instance: u32) -> Option<u32> {
+        self.instances.get(instance as usize)?.memory
     }
 
     /// Number of memories.

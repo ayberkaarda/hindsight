@@ -1,0 +1,356 @@
+//! Runs a recording again. No function outside the machine is called.
+
+use std::io;
+
+use hs_vm::{CallError, StateError};
+
+use crate::hash::Pages;
+use crate::open::Events;
+use crate::program::{Program, Stop};
+use crate::{Event, Hash, Outcome, PAGE, PageRuns, Recording};
+
+/// Why a replay cannot go on.
+#[derive(Debug, thiserror::Error)]
+pub enum ReplayError {
+    /// The file could not be read or decoded.
+    #[error("a part of the recording cannot be read")]
+    Read(#[from] io::Error),
+    /// A snapshot does not belong to the module.
+    #[error(transparent)]
+    State(#[from] StateError),
+    /// The program did something else than in the recording.
+    #[error("the replay differs from the recording at tick {tick}: {reason}")]
+    Diverged {
+        /// The tick at which it was noticed
+        tick: u64,
+        /// What is different
+        reason: Mismatch,
+    },
+}
+
+/// What is different between a recording and its replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Mismatch {
+    /// A call without an event, or an event without its call
+    #[error("the calls of host functions are different")]
+    Call,
+    /// The results of an event do not fit the function or the memory
+    #[error("an event does not fit the called function")]
+    Event,
+    /// The program ends too early or in another way
+    #[error("the program ends in another way")]
+    End,
+    /// The state at the end of a segment has another hash
+    #[error("the state has another hash")]
+    State,
+    /// The program wrote other pages than the segment says
+    #[error("other pages were written")]
+    Pages,
+    /// The snapshot does not contain the state it was taken from
+    #[error("the snapshot has another hash")]
+    Snapshot,
+}
+
+/// A call of a host function during a replay.
+#[derive(Debug, Clone, Copy)]
+pub struct ReplayedCall<'a> {
+    recording: &'a Recording,
+    program: &'a Program,
+    /// What the call returned and wrote
+    pub event: &'a Event,
+}
+
+impl<'a> ReplayedCall<'a> {
+    /// Module and name of the function.
+    #[must_use]
+    pub fn function(&self) -> Option<(&'a str, &'a str)> {
+        let import = self.recording.module().imports().get(self.event.import as usize)?;
+        Some((&import.module, &import.name))
+    }
+
+    /// The first `count` arguments.
+    #[must_use]
+    pub fn arguments(&self, count: usize) -> &'a [u64] {
+        self.program.machine.host_arguments(count)
+    }
+
+    /// Bytes in the memory of the program at the time of the call.
+    #[must_use]
+    pub fn memory(&self, address: u32, length: u32) -> Option<&'a [u8]> {
+        let store = &self.program.machine.store;
+        store.memory(store.memory_of(self.program.machine.instance())?)?.slice(address, length).ok()
+    }
+}
+
+/// A program that takes the results of host functions from a recording.
+#[derive(Debug)]
+pub struct Replay<'r> {
+    recording: &'r Recording,
+    /// The program. Reading it is always possible; run it with
+    /// [`Replay::advance`].
+    pub program: Program,
+    /// The segment that `events` belongs to
+    segment: Option<usize>,
+    events: Events,
+}
+
+impl<'r> Replay<'r> {
+    /// A replay at tick 0.
+    #[must_use]
+    pub fn new(recording: &'r Recording) -> Self {
+        let mut program = recording.initial().clone();
+        clear_written(&mut program);
+        Self { recording, program, segment: None, events: Events::default() }
+    }
+
+    /// The current tick.
+    #[must_use]
+    pub fn tick(&self) -> u64 {
+        self.program.machine.tick()
+    }
+
+    /// Goes to the end of a segment with the help of its snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReplayError`] if a snapshot cannot be read. The replay must
+    /// not be used any more then.
+    pub fn restore(&mut self, segment: usize) -> Result<(), ReplayError> {
+        let last = self.recording.snapshot(segment)?;
+        self.program.restore(&last.state)?;
+        let complete = |index: &usize| self.recording.segment(*index).is_some_and(|found| found.complete);
+        let first = (0..=segment).rev().find(complete);
+        let store = &mut self.program.machine.store;
+        let initial = &self.recording.initial().machine.store;
+        for address in 0..store.memories() as u32 {
+            let Some(memory) = store.memory_mut(address) else { continue };
+            memory.clear();
+            if let (None, Some(initial)) = (first, initial.memory(address)) {
+                memory.write(0, initial.bytes()).map_err(|_| StateError("the size of a memory"))?;
+            }
+        }
+        for index in first.unwrap_or(0)..=segment {
+            let earlier;
+            let snapshot = if index == segment {
+                &last
+            } else {
+                earlier = self.recording.snapshot(index)?;
+                &earlier
+            };
+            for (memory, page, bytes) in snapshot.pages() {
+                let memory = store.memory_mut(memory as u32);
+                memory
+                    .and_then(|memory| memory.write(page * PAGE as u32, bytes).ok())
+                    .ok_or(StateError("the size of a memory"))?;
+            }
+        }
+        clear_written(&mut self.program);
+        self.segment = None;
+        Ok(())
+    }
+
+    /// Runs forward to a tick, or to the end of the recording if that comes
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReplayError`] if the program does something else than in the
+    /// recording.
+    pub fn advance(&mut self, tick: u64) -> Result<(), ReplayError> {
+        self.run_with(tick, |_| Ok(()))
+    }
+
+    /// The same, and shows every call of a host function before its results
+    /// are written.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::advance`]. An error of `observe` ends the run, too.
+    pub fn run_with(
+        &mut self,
+        tick: u64,
+        mut observe: impl FnMut(&ReplayedCall<'_>) -> io::Result<()>,
+    ) -> Result<(), ReplayError> {
+        let limit = tick.min(self.recording.end());
+        loop {
+            match self.program.advance(limit).map_err(|_| self.diverged(Mismatch::End))? {
+                Stop::Limit => return Ok(()),
+                Stop::Returned if self.tick() == self.recording.end() => return Ok(()),
+                Stop::Host(call) => {
+                    let event = self.next_event()?;
+                    if event.tick != self.tick() || event.import != call.id {
+                        return Err(self.diverged(Mismatch::Call));
+                    }
+                    observe(&ReplayedCall {
+                        recording: self.recording,
+                        program: &self.program,
+                        event: &event,
+                    })?;
+                    self.apply(&event, call.instance).map_err(|_| self.diverged(Mismatch::Event))?;
+                }
+                Stop::Returned | Stop::Trapped(_) => return Err(self.diverged(Mismatch::End)),
+            }
+        }
+    }
+
+    fn diverged(&self, reason: Mismatch) -> ReplayError {
+        ReplayError::Diverged { tick: self.tick(), reason }
+    }
+
+    fn next_event(&mut self) -> Result<Event, ReplayError> {
+        let tick = self.tick();
+        let current = self.segment.and_then(|index| self.recording.segment(index));
+        if !current.is_some_and(|segment| (segment.start..segment.end).contains(&tick)) {
+            let index = self.recording.segment_at(tick).ok_or_else(|| self.diverged(Mismatch::Call))?;
+            self.events = self.recording.events(index)?;
+            self.segment = Some(index);
+        }
+        // After a restore the first events may lie before the current tick.
+        loop {
+            let event = self.events.next().ok_or_else(|| self.diverged(Mismatch::Call))?;
+            let event = event.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            if event.tick >= tick {
+                return Ok(event);
+            }
+        }
+    }
+
+    fn apply(&mut self, event: &Event, instance: u32) -> Result<(), CallError> {
+        let machine = &mut self.program.machine;
+        let address = machine.store.memory_of(instance);
+        for write in &event.writes {
+            let memory = address.and_then(|address| machine.store.memory_mut(address));
+            memory
+                .and_then(|memory| memory.write(write.address, &write.bytes).ok())
+                .ok_or(CallError::Values(event.import))?;
+        }
+        machine.finish_host_call(&event.results)
+    }
+
+    /// Compares how the program goes on after the last tick with the outcome.
+    fn check_end(&mut self) -> Result<(), ReplayError> {
+        let Some(outcome) = self.recording.outcome() else { return Ok(()) };
+        if outcome == Outcome::Stopped {
+            return Ok(());
+        }
+        let mut next = self.program.clone();
+        let stop = next.advance(self.recording.end() + 1).map_err(|_| self.diverged(Mismatch::End))?;
+        let same = match (outcome, stop) {
+            (Outcome::Returned, Stop::Returned) => true,
+            (Outcome::Trapped(expected), Stop::Trapped(trap)) => expected == trap,
+            // The code is the only argument of the function that ends a program.
+            (Outcome::Exited(code), Stop::Host(_)) => next.machine.host_arguments(1) == [u64::from(code)],
+            _ => false,
+        };
+        if same { Ok(()) } else { Err(self.diverged(Mismatch::End)) }
+    }
+}
+
+fn clear_written(program: &mut Program) {
+    for address in 0..program.machine.store.memories() as u32 {
+        if let Some(memory) = program.machine.store.memory_mut(address) {
+            memory.clear_written();
+        }
+    }
+}
+
+impl Recording {
+    /// The number of the segment in which the instruction after `tick` is
+    /// executed.
+    #[must_use]
+    pub fn segment_at(&self, tick: u64) -> Option<usize> {
+        let (mut low, mut high) = (0, self.len());
+        while low < high {
+            let middle = usize::midpoint(low, high);
+            if self.segment(middle)?.end > tick { high = middle } else { low = middle + 1 }
+        }
+        (low < self.len()).then_some(low)
+    }
+}
+
+/// The result of [`verify`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verified {
+    /// Number of compared segments
+    pub segments: usize,
+    /// Number of executed instructions
+    pub ticks: u64,
+    /// Hash of the last state
+    pub hash: Hash,
+}
+
+/// Replays a recording from tick 0 and compares the state, the written pages
+/// and the snapshot at the end of each segment, and the outcome.
+///
+/// # Errors
+///
+/// Returns [`ReplayError`] at the first difference.
+pub fn verify(recording: &Recording) -> Result<Verified, ReplayError> {
+    let mut replay = Replay::new(recording);
+    let memories = replay.program.machine.store.memories();
+    let mut replayed = Pages::new(memories);
+    for (memory, page, bytes) in all_pages(&replay.program) {
+        replayed.resize(memory, page as usize + 1);
+        replayed.set(memory, page as usize, bytes);
+    }
+    // The same memory, built from the snapshots only
+    let mut saved = replayed.clone();
+    let mut hash = Hash([0; 32]);
+    let encoding = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+
+    for (index, segment) in recording.segments().enumerate() {
+        replay.advance(segment.end)?;
+        let taken = if replay.segment == Some(index) { replay.events.taken } else { 0 };
+        if taken != segment.events || (taken > 0 && !replay.events.is_empty()) {
+            return Err(replay.diverged(Mismatch::Call));
+        }
+        let store = &replay.program.machine.store;
+        for (address, expected) in segment.written.iter().enumerate() {
+            let Some(memory) = store.memory(address as u32) else { continue };
+            replayed.resize(address, memory.tracked_pages() as usize);
+            for page in memory.written_pages() {
+                if let Some(bytes) = memory.tracked_page(page) {
+                    replayed.set(address, page as usize, bytes);
+                }
+            }
+            if memory.written_pages().collect::<PageRuns>() != *expected {
+                return Err(replay.diverged(Mismatch::Pages));
+            }
+        }
+        clear_written(&mut replay.program);
+        let state = replay.program.state();
+        hash = replayed.hash(&state).map_err(encoding)?;
+        if hash != segment.hash {
+            return Err(replay.diverged(Mismatch::State));
+        }
+
+        let snapshot = recording.snapshot(index)?;
+        // The state is compared before its sizes are used.
+        if snapshot.state != state {
+            return Err(replay.diverged(Mismatch::Snapshot));
+        }
+        if segment.complete {
+            saved.clear();
+        }
+        for (memory, pages) in state.machine.memory_pages.iter().enumerate() {
+            saved.resize(memory, *pages as usize * (hs_vm::WASM_PAGE / PAGE));
+        }
+        for (memory, page, bytes) in snapshot.pages() {
+            saved.set(memory, page as usize, bytes);
+        }
+        if saved.hash(&state).map_err(encoding)? != hash {
+            return Err(replay.diverged(Mismatch::Snapshot));
+        }
+    }
+    replay.check_end()?;
+    Ok(Verified { segments: recording.len(), ticks: replay.tick(), hash })
+}
+
+fn all_pages(program: &Program) -> impl Iterator<Item = (usize, u32, &[u8])> {
+    let store = &program.machine.store;
+    let memories = (0..store.memories()).filter_map(|address| Some((address, store.memory(address as u32)?)));
+    memories.flat_map(|(address, memory)| {
+        (0..memory.tracked_pages())
+            .filter_map(move |page| Some((address, page, &memory.tracked_page(page)?[..])))
+    })
+}

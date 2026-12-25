@@ -1,0 +1,168 @@
+//! What a recording contains.
+
+use hs_vm::{Limits, State, Trap};
+use serde::{Deserialize, Serialize};
+
+use crate::Hash;
+
+/// How the program was started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Meta {
+    /// Name of the module file, without its folder
+    pub name: String,
+    /// Arguments of the program
+    pub arguments: Vec<String>,
+    /// Environment variables that the program could see
+    pub environment: Vec<(String, String)>,
+    /// Names of the directories that the program could see
+    pub directories: Vec<String>,
+    /// Limits of the machine
+    pub limits: Limits,
+}
+
+/// How a program ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    /// The main function returned.
+    Returned,
+    /// The program asked to end with this code.
+    Exited(u32),
+    /// The program failed. The instruction at the last tick did not finish.
+    Trapped(Trap),
+    /// The recording was stopped from outside.
+    Stopped,
+}
+
+/// Bytes that a call wrote into the memory of the program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Write {
+    /// Position in the memory
+    pub address: u32,
+    /// The written bytes
+    pub bytes: Vec<u8>,
+}
+
+/// One call that left the machine, with everything it changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    /// The tick of the call
+    pub tick: u64,
+    /// Position of the called function in the imports of the module
+    pub import: u32,
+    /// Its results
+    pub results: Vec<u64>,
+    /// What it wrote into the memory
+    pub writes: Vec<Write>,
+}
+
+/// The state of a program without the pages of its memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedState {
+    /// Which of the functions that run one after the other is running
+    pub entry: u32,
+    /// The state of the machine
+    pub machine: State,
+}
+
+/// An ascending set of pages as pairs of first page and number of pages.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageRuns(Vec<(u32, u32)>);
+
+impl PageRuns {
+    /// All pages of the set.
+    pub fn pages(&self) -> impl Iterator<Item = u32> {
+        self.0.iter().flat_map(|(first, count)| *first..*first + *count)
+    }
+
+    /// Number of pages.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.iter().map(|(_, count)| *count as usize).sum()
+    }
+
+    /// Whether there is no page.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether a page from `first` to `last` belongs to the set.
+    #[must_use]
+    pub fn touches(&self, first: u32, last: u32) -> bool {
+        let next = self.0.partition_point(|(start, count)| start + (count - 1) < first);
+        self.0.get(next).is_some_and(|(start, _)| *start <= last)
+    }
+
+    /// Whether the pairs are ascending, not empty and below `end`. A set from
+    /// a file must pass this before it is used.
+    pub(crate) fn is_valid(&self, end: u32) -> bool {
+        let mut free = 0;
+        self.0.iter().all(|(first, count)| {
+            let valid = *first >= free && *count > 0;
+            match first.checked_add(*count) {
+                Some(next) if valid && next <= end => {
+                    free = next;
+                    true
+                }
+                _ => false,
+            }
+        })
+    }
+}
+
+impl FromIterator<u32> for PageRuns {
+    /// The pages must be ascending.
+    fn from_iter<I: IntoIterator<Item = u32>>(pages: I) -> Self {
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for page in pages {
+            match runs.last_mut() {
+                Some((first, count)) if *first + *count == page => *count += 1,
+                _ => runs.push((page, 1)),
+            }
+        }
+        Self(runs)
+    }
+}
+
+/// The part of a run between two snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Segment {
+    /// Tick of the snapshot before
+    pub start: u64,
+    /// Tick of the snapshot at the end
+    pub end: u64,
+    /// Number of events from `start` up to `end`
+    pub events: u64,
+    /// Pages written in this part, for each memory
+    pub written: Vec<PageRuns>,
+    /// Whether the snapshot at the end holds the complete memory
+    pub complete: bool,
+    /// Hash of the state at the end
+    pub hash: Hash,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_of_pages() {
+        let runs: PageRuns = [1, 2, 3, 7, 9, 10].into_iter().collect();
+        assert_eq!(runs.0, [(1, 3), (7, 1), (9, 2)]);
+        assert_eq!(runs.pages().collect::<Vec<_>>(), [1, 2, 3, 7, 9, 10]);
+        assert_eq!(runs.len(), 6);
+        assert!(runs.is_valid(11) && !runs.is_valid(10));
+        for (first, last, touches) in
+            [(0, 0, false), (0, 1, true), (3, 6, true), (4, 6, false), (8, 8, false), (10, 20, true)]
+        {
+            assert_eq!(runs.touches(first, last), touches, "{first}..={last}");
+        }
+    }
+
+    #[test]
+    fn runs_from_a_damaged_file() {
+        for wrong in [&[(3, 0)][..], &[(3, 2), (4, 1)], &[(u32::MAX, 2)], &[(5, 1), (1, 1)]] {
+            assert!(!PageRuns(wrong.to_vec()).is_valid(u32::MAX), "{wrong:?}");
+        }
+    }
+}

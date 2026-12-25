@@ -62,6 +62,12 @@ impl Memory {
         self.written.resize(self.bytes.len() >> SHIFT, 0);
     }
 
+    /// Sets all bytes to zero.
+    pub fn clear(&mut self) {
+        self.bytes.fill(0);
+        self.written.fill(1);
+    }
+
     /// Number of pages in which changes are tracked.
     #[must_use]
     pub fn tracked_pages(&self) -> u32 {

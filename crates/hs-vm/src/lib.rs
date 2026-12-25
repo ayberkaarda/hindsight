@@ -9,6 +9,10 @@
 // numbers is what this crate does. Positions are checked to fit in 32 bits
 // when the module is read.
 
+/// Changes with every change of the lowering or of the state, because ticks and
+/// saved states of older recordings would mean something else then.
+pub const ENGINE_VERSION: u32 = 1;
+
 mod instr;
 mod lower;
 mod machine;

@@ -38,7 +38,7 @@ pub struct State {
 /// A state that does not belong to the module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the saved state does not fit the module: {0}")]
-pub struct StateError(&'static str);
+pub struct StateError(pub &'static str);
 
 impl Machine {
     /// Copies the state. The pages of the memories are read separately.
