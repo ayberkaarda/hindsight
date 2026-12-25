@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use hs_jit::Engine;
 use hs_vm::{Exit, Extern, Limits, Machine, Module, State, Store};
 
 const LIMITS: Limits = Limits { memory_pages: 4, table_entries: 20, stack_slots: 300, call_depth: 20 };
@@ -28,8 +29,8 @@ fn machine() -> Machine {
 }
 
 /// Whatever is accepted must run without a panic, and the same way in a used
-/// and in a new machine.
-fn try_state(used: &mut Machine, state: &State) -> bool {
+/// and in a new machine, interpreted and compiled.
+fn try_state(used: &mut Machine, engine: &mut Engine, state: &State) -> bool {
     let mut new = machine();
     let accepted = new.restore(state).is_ok();
     assert_eq!(used.restore(state).is_ok(), accepted);
@@ -37,6 +38,9 @@ fn try_state(used: &mut Machine, state: &State) -> bool {
         let end = state.tick.saturating_add(400);
         let exits = [new.run(end), used.run(end)];
         assert_eq!(exits[0], exits[1]);
+        assert_eq!(new.state(), used.state());
+        used.restore(state).unwrap();
+        assert_eq!(engine.run(used, end), exits[0]);
         assert_eq!(new.state(), used.state());
     }
     accepted
@@ -67,12 +71,13 @@ fn frames_must_follow_from_the_calls() {
 #[test]
 fn a_changed_state_is_refused_or_runs() {
     let mut used = machine();
+    let mut engine = Engine::default();
     let (mut accepted, mut refused) = (0, 0);
     let mut tick = 0;
     let mut running = machine();
     while running.run(tick) == Exit::Limit {
         let state = running.state();
-        assert!(try_state(&mut used, &state), "the state at tick {tick} is refused");
+        assert!(try_state(&mut used, &mut engine, &state), "the state at tick {tick} is refused");
         let numbers = [0, 1, 2, 7, 100, 250, 299, 300, 301, 65_836, u32::MAX - 1, u32::MAX];
         for number in numbers {
             let mut changed: Vec<State> = vec![state.clone(); 12];
@@ -90,7 +95,7 @@ fn a_changed_state_is_refused_or_runs() {
             changed[10].frames[last].return_base = number;
             changed[11].frames[last].return_pc = number;
             for state in &changed {
-                if try_state(&mut used, state) { accepted += 1 } else { refused += 1 }
+                if try_state(&mut used, &mut engine, state) { accepted += 1 } else { refused += 1 }
             }
         }
         tick += 7;

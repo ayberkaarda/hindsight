@@ -2,7 +2,7 @@
 
 Written by `just testsuite-report`; `cargo test` fails if it is out of date.
 
-The suite runs in two versions. 2.0 is the last state before the features of WebAssembly 3.0 were mixed into the files; it covers the supported set best. 3.0 is the state of December 2026.
+The suite runs with the interpreter and with compiled code, in two versions. 2.0 is the last state before the features of WebAssembly 3.0 were mixed into the files; it covers the supported set best. 3.0 is the state of December 2026.
 
 A directive is skipped only if its module uses a feature outside the supported set, or if it depends on such a module. Single directives that cannot pass for another reason are listed in `crates/hs-vm/tests/spec.rs`. The folders `legacy` and `proposals` are not part of the standard and are not run.
 
