@@ -44,6 +44,17 @@ const scenes: Scene[] = [
     },
   },
   {
+    name: "the end of a program that returned",
+    recording: "ended",
+    prepare: async (page, texts) => {
+      await button(page, texts["about.toEnd"]).click();
+      await expect(page.getByText(texts["source.endedBody"])).toBeVisible();
+      await expectAccessible(page);
+      await page.keyboard.press("i");
+      await expect(page.getByText(texts["code.none"])).toBeVisible();
+    },
+  },
+  {
     name: "a query and its end",
     recording: "demo",
     prepare: async (page, texts) => {
@@ -86,6 +97,20 @@ const scenes: Scene[] = [
       await toCrash(page, texts);
       await page.keyboard.press("i");
       await expect(page.getByRole("heading", { name: texts["code.registers"] })).toBeVisible();
+    },
+  },
+  {
+    name: "a server that fails",
+    recording: "demo",
+    prepare: async (page, texts) => {
+      await toCrash(page, texts);
+      await page.keyboard.press("m");
+      await expect(page.getByRole("heading", { name: texts["memory.title"], exact: true })).toBeVisible();
+      await page.route("**/api/memory*", (route) =>
+        route.fulfill({ status: 500, json: { code: "internal", messageKey: "error.internal", details: {} } }),
+      );
+      await page.keyboard.press("w");
+      await expect(page.getByText(texts["error.internal"]).nth(2)).toBeVisible();
     },
   },
   {

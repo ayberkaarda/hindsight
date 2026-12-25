@@ -24,6 +24,10 @@ function strip(module: Buffer): Buffer {
   return Buffer.concat(kept);
 }
 
+function record(output: string, ...program: string[]): void {
+  execFileSync(executable, ["record", "--force", "--output", output, ...program], { stdio: "ignore", windowsHide: true });
+}
+
 /** Makes the recordings that the tests open. */
 export default function setup(): void {
   if (!existsSync(recordings.demo)) {
@@ -43,6 +47,8 @@ export default function setup(): void {
   newer.writeUInt32LE(newer.readUInt32LE(8) + 1, 8);
   writeFileSync(recordings.newer, newer);
 
+  record(recordings.ended, join(root, "guests/c/build/O0/corners.wasm"));
+
   const module = join(folder, "stripped.wasm");
   writeFileSync(module, strip(readFileSync(join(root, "guests/c/build/O0/wordcount.wasm"))));
   // The long word damages the link to the word before it, which then leads into another word.
@@ -50,9 +56,5 @@ export default function setup(): void {
     join(texts, "short.txt"),
     "meadow harbour lantern thistle copper willow saddle pebble ribbon kettle feather anchor button candle ladder marble needle orchard pepper quarry domus counterclockwise domus ",
   );
-  execFileSync(
-    executable,
-    ["record", "--force", "--output", recordings.stripped, "--dir", `${texts}::.`, module, "short.txt"],
-    { stdio: "ignore", windowsHide: true },
-  );
+  record(recordings.stripped, "--dir", `${texts}::.`, module, "short.txt");
 }

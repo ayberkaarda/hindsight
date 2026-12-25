@@ -7,6 +7,8 @@ export const sources = join(root, "guests/c");
 
 export const recordings = {
   demo: join(root, "target/demo/wordcount.hsr"),
+  /** Returns at its end, so no function runs there */
+  ended: join(root, "target/e2e/ended.hsr"),
   /** Ends in the middle of a segment */
   damaged: join(root, "target/e2e/damaged.hsr"),
   /** Has a format version that does not exist yet */
