@@ -18,3 +18,6 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-25 | One read or write moves at most 16 MiB. | The recorder keeps every byte, and WASI allows shorter results. |
 | 2026-12-25 | A recording is not written into a directory that the program may change. | The program could damage its own recording. |
 | 2026-12-25 | Tables can have one million entries together, not ten. | A damaged file could otherwise ask for gigabytes. Compiled programs use a few thousand. |
+| 2026-12-25 | A write counts even if the value stays the same. | The question is which instruction wrote the bytes, and a wrong value is often written twice. |
+| 2026-12-25 | The call writes the parameters of a function, and its first instruction writes zero to the other locals. | So every local has an origin, and a search never leaves the call it belongs to. |
+| 2026-12-25 | Snapshots stay 50 to 400 million instructions apart until the compiler exists. | Closer snapshots double the file. The compiler will shorten the way from a snapshot to the target instead. |
