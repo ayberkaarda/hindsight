@@ -57,25 +57,10 @@ impl Memory {
         Some(old)
     }
 
+    /// Direct access for the interpreter loop.
     #[inline(always)]
-    pub(crate) fn load<const N: usize>(&self, address: u64) -> Result<[u8; N], Trap> {
-        match self.bytes.get(address as usize..).and_then(<[u8]>::first_chunk) {
-            Some(bytes) => Ok(*bytes),
-            None => Err(Trap::MemoryOutOfBounds),
-        }
-    }
-
-    #[inline(always)]
-    pub(crate) fn store<const N: usize>(&mut self, address: u64, value: [u8; N]) -> Result<(), Trap> {
-        let start = address as usize;
-        let Some(bytes) = self.bytes.get_mut(start..).and_then(<[u8]>::first_chunk_mut) else {
-            return Err(Trap::MemoryOutOfBounds);
-        };
-        *bytes = value;
-        // An access of at most 8 bytes touches one page or two.
-        self.written[start >> SHIFT] = 1;
-        self.written[(start + N - 1) >> SHIFT] = 1;
-        Ok(())
+    pub(crate) fn view(&mut self) -> View<'_> {
+        View { bytes: &mut self.bytes, written: &mut self.written }
     }
 
     /// The bytes from `start` on, if all of them exist.
@@ -123,5 +108,36 @@ impl Memory {
     /// Forgets which pages were written.
     pub fn clear_written(&mut self) {
         self.written.fill(0);
+    }
+}
+
+/// The parts of a [`Memory`] that loads and stores need. The interpreter keeps
+/// it in local variables, so that an access does not read the position of the
+/// bytes from the memory of the computer again.
+pub(crate) struct View<'m> {
+    bytes: &'m mut [u8],
+    written: &'m mut [u8],
+}
+
+impl View<'_> {
+    #[inline(always)]
+    pub(crate) fn load<const N: usize>(&self, address: u64) -> Result<[u8; N], Trap> {
+        match self.bytes.get(address as usize..).and_then(<[u8]>::first_chunk) {
+            Some(bytes) => Ok(*bytes),
+            None => Err(Trap::MemoryOutOfBounds),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn store<const N: usize>(&mut self, address: u64, value: [u8; N]) -> Result<(), Trap> {
+        let start = address as usize;
+        let Some(bytes) = self.bytes.get_mut(start..).and_then(<[u8]>::first_chunk_mut) else {
+            return Err(Trap::MemoryOutOfBounds);
+        };
+        *bytes = value;
+        // An access of at most 8 bytes touches one page or two.
+        self.written[start >> SHIFT] = 1;
+        self.written[(start + N - 1) >> SHIFT] = 1;
+        Ok(())
     }
 }

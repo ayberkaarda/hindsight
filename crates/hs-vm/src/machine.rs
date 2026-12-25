@@ -234,8 +234,17 @@ impl Machine {
                 Some(address) => &mut memories[address as usize],
                 None => &mut no_memory,
             };
+            // Valid until the memory itself is used, see `with_memory`.
+            let mut view = memory.view();
             let mut slots = window(stack, base);
 
+            macro_rules! with_memory {
+                ($result:expr) => {{
+                    let result = $result;
+                    view = memory.view();
+                    result
+                }};
+            }
             macro_rules! attempt {
                 ($result:expr) => {
                     match $result {
@@ -396,19 +405,20 @@ impl Machine {
                                 globals[instance.globals[i.imm as usize] as usize].value = slots[a];
                             }
                             Op::RefFunc => slots[d] = u64::from(instance.funcs[i.imm as usize]) + 1,
-                            Op::MemorySize => slots[d] = u64::from(memory.pages()),
+                            Op::MemorySize => slots[d] = u64::from(with_memory!(memory.pages())),
                             Op::MemoryGrow => {
-                                slots[d] = u64::from(memory.grow(slots[a] as u32, free_pages).unwrap_or(u32::MAX));
+                                slots[d] = u64::from(with_memory!(memory.grow(slots[a] as u32, free_pages)).unwrap_or(u32::MAX));
                             }
-                            Op::MemoryCopy => attempt!(memory.copy_within(
+                            Op::MemoryCopy => attempt!(with_memory!(memory.copy_within(
                                 slots[d] as u32,
                                 slots[a] as u32,
                                 slots[b] as u32
+                            ))),
+                            Op::MemoryFill => attempt!(with_memory!(
+                                memory
+                                    .slice_mut(slots[d] as u32, slots[b] as u32)
+                                    .map(|bytes| bytes.fill(slots[a] as u8))
                             )),
-                            Op::MemoryFill => {
-                                attempt!(memory.slice_mut(slots[d] as u32, slots[b] as u32))
-                                    .fill(slots[a] as u8);
-                            }
                             Op::MemoryInit => {
                                 let segment = i.imm as usize;
                                 let bytes: &[u8] = if instance.dropped_data[segment] {
@@ -418,8 +428,7 @@ impl Machine {
                                 };
                                 let part = part(bytes, slots[a], slots[b]);
                                 let part = attempt!(part.ok_or(Trap::MemoryOutOfBounds));
-                                attempt!(memory.slice_mut(slots[d] as u32, slots[b] as u32))
-                                    .copy_from_slice(part);
+                                attempt!(with_memory!(memory.write(slots[d] as u32, part)));
                             }
                             Op::DataDrop => instance.dropped_data[i.imm as usize] = true,
                             Op::TableGet => {
@@ -522,13 +531,13 @@ impl Machine {
                             })*
                             $(Op::$l => {
                                 let address = u64::from(slots[a] as u32) + u64::from(i.imm);
-                                let $lb = attempt!(memory.load::<$lw>(address));
+                                let $lb = attempt!(view.load::<$lw>(address));
                                 slots[d] = ($le).to_slot();
                             })*
                             $(Op::$s => {
                                 let address = u64::from(slots[a] as u32) + u64::from(i.imm);
                                 let $sv = slots[b];
-                                attempt!(memory.store::<$sw>(address, $se));
+                                attempt!(view.store::<$sw>(address, $se));
                             })*
                         }
                         pc += 1;
