@@ -35,3 +35,4 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-26 | Ticks end at 2^53. | JavaScript can tell all of them apart. A run of that length would take months. |
 | 2026-12-26 | A step into a function skips its opening line. | The function has not stored its parameters there, so they have no values yet. |
 | 2026-12-26 | The editor extension takes the executable only from the settings of the user. | An opened folder could otherwise start any program. |
+| 2026-12-26 | A source file is shown only for the name that has the most folders in common with it, and for none if two are equal. | Many projects have a `src/lib.rs`, and so has the standard library. |
