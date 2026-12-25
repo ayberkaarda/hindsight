@@ -9,6 +9,7 @@ use crate::instr::Op;
 use crate::memory::Memory;
 use crate::num::{self, Float, Slot};
 use crate::ops::with_ops;
+use crate::probe::{Probe, Step};
 use crate::store::{Code, Store, Table};
 
 /// Slots that one frame can address. The stack has this many slots behind its
@@ -136,6 +137,24 @@ impl Machine {
         self.frames.len()
     }
 
+    /// The functions that are being executed, outermost first.
+    #[must_use]
+    pub fn frames(&self) -> &[Frame] {
+        &self.frames
+    }
+
+    /// First slot of the running function.
+    #[must_use]
+    pub fn base(&self) -> u32 {
+        self.base
+    }
+
+    /// The value of a slot, counted from the start of the stack.
+    #[must_use]
+    pub fn stack_slot(&self, slot: u32) -> Option<u64> {
+        self.stack.get(slot as usize).copied()
+    }
+
     /// Prepares the call of a function. Anything that was running is given up;
     /// the clock continues.
     ///
@@ -205,6 +224,16 @@ impl Machine {
     /// After [`Exit::Limit`] the run can continue. After any other exit the
     /// same exit is returned again, until the reason is removed.
     pub fn run(&mut self, limit: u64) -> Exit {
+        self.run_probed(limit, &mut ())
+    }
+
+    /// The same as [`Self::run`], and shows every instruction to a probe
+    /// before it is executed. If the probe stops the machine, the result is
+    /// [`Exit::Limit`].
+    ///
+    /// A call of a function outside the machine is shown once, before
+    /// [`Exit::Host`].
+    pub fn run_probed<P: Probe>(&mut self, limit: u64, probe: &mut P) -> Exit {
         if let Some(exit) = self.exit {
             return exit;
         }
@@ -212,7 +241,7 @@ impl Machine {
         if self.tick >= limit {
             return Exit::Limit;
         }
-        let exit = self.interpret(limit);
+        let exit = self.interpret(limit, probe);
         if exit != Exit::Limit {
             self.exit = Some(exit);
         }
@@ -220,7 +249,7 @@ impl Machine {
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm for each instruction")]
-    fn interpret(&mut self, limit: u64) -> Exit {
+    fn interpret<P: Probe>(&mut self, limit: u64, probe: &mut P) -> Exit {
         let Store { limits, free_pages, free_entries, funcs, tables, memories, globals, instances, .. } =
             &mut self.store;
         let stack = self.stack.as_mut_slice();
@@ -327,6 +356,20 @@ impl Machine {
                             break 'run Exit::Limit;
                         }
                         let i = code[pc];
+                        if P::ACTIVE
+                            && probe.step(&Step {
+                                tick,
+                                instance: current,
+                                depth: frames.len(),
+                                pc: pc as u32,
+                                instr: i,
+                                memory: instance.memory,
+                                slots: &slots[..],
+                                globals: &instance.globals,
+                            })
+                        {
+                            break 'run Exit::Limit;
+                        }
                         let (d, a, b) = (usize::from(i.d), usize::from(i.a), usize::from(i.b));
                         match i.op {
                             Op::Enter => {

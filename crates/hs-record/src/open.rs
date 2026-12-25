@@ -122,7 +122,7 @@ impl Snapshot {
 }
 
 /// The events of a segment, decoded one after the other.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Events {
     bytes: Vec<u8>,
     position: usize,

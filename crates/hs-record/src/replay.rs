@@ -2,7 +2,7 @@
 
 use std::io;
 
-use hs_vm::{CallError, StateError};
+use hs_vm::{CallError, Probe, StateError};
 
 use crate::hash::Pages;
 use crate::open::Events;
@@ -83,7 +83,7 @@ impl<'a> ReplayedCall<'a> {
 }
 
 /// A program that takes the results of host functions from a recording.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Replay<'r> {
     recording: &'r Recording,
     /// The program. Reading it is always possible; run it with
@@ -92,6 +92,8 @@ pub struct Replay<'r> {
     /// The segment that `events` belongs to
     segment: Option<usize>,
     events: Events,
+    /// The event of a call before which a probe stopped
+    pending: Option<Event>,
 }
 
 impl<'r> Replay<'r> {
@@ -100,7 +102,7 @@ impl<'r> Replay<'r> {
     pub fn new(recording: &'r Recording) -> Self {
         let mut program = recording.initial().clone();
         clear_written(&mut program);
-        Self { recording, program, segment: None, events: Events::default() }
+        Self { recording, program, segment: None, events: Events::default(), pending: None }
     }
 
     /// The current tick.
@@ -146,6 +148,7 @@ impl<'r> Replay<'r> {
         }
         clear_written(&mut self.program);
         self.segment = None;
+        self.pending = None;
         Ok(())
     }
 
@@ -169,17 +172,44 @@ impl<'r> Replay<'r> {
     pub fn run_with(
         &mut self,
         tick: u64,
+        observe: impl FnMut(&ReplayedCall<'_>) -> io::Result<()>,
+    ) -> Result<(), ReplayError> {
+        self.run(tick, &mut (), observe)
+    }
+
+    /// The same as [`Self::advance`], and shows every instruction and every
+    /// write of a host function to a probe. The run ends early if the probe
+    /// wants it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::advance`].
+    pub fn run_probed<P: Probe>(&mut self, tick: u64, probe: &mut P) -> Result<(), ReplayError> {
+        self.run(tick, probe, |_| Ok(()))
+    }
+
+    fn run<P: Probe>(
+        &mut self,
+        tick: u64,
+        probe: &mut P,
         mut observe: impl FnMut(&ReplayedCall<'_>) -> io::Result<()>,
     ) -> Result<(), ReplayError> {
         let limit = tick.min(self.recording.end());
         loop {
-            match self.program.advance(limit).map_err(|_| self.diverged(Mismatch::End))? {
+            match self.program.advance_probed(limit, probe).map_err(|_| self.diverged(Mismatch::End))? {
                 Stop::Limit => return Ok(()),
                 Stop::Returned if self.tick() == self.recording.end() => return Ok(()),
                 Stop::Host(call) => {
-                    let event = self.next_event()?;
+                    let event = match self.pending.take() {
+                        Some(event) => event,
+                        None => self.next_event()?,
+                    };
                     if event.tick != self.tick() || event.import != call.id {
                         return Err(self.diverged(Mismatch::Call));
+                    }
+                    if P::ACTIVE && self.stops(&event, call.instance, probe) {
+                        self.pending = Some(event);
+                        return Ok(());
                     }
                     observe(&ReplayedCall {
                         recording: self.recording,
@@ -191,6 +221,15 @@ impl<'r> Replay<'r> {
                 Stop::Returned | Stop::Trapped(_) => return Err(self.diverged(Mismatch::End)),
             }
         }
+    }
+
+    fn stops<P: Probe>(&self, event: &Event, instance: u32, probe: &mut P) -> bool {
+        let Some(memory) = self.program.machine.store.memory_of(instance) else { return false };
+        let mut stop = false;
+        for (address, bytes) in event.writes.iter() {
+            stop |= probe.host_write(event.tick, memory, address, bytes.len());
+        }
+        stop
     }
 
     fn diverged(&self, reason: Mismatch) -> ReplayError {
