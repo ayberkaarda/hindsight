@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use hs_vm::{CallError, Probe, StateError};
 
 use crate::hash::Pages;
-use crate::open::{Events, Snapshot, pages_size};
+use crate::open::{Events, SavedPages, pages_size};
 use crate::program::{Program, Stop};
-use crate::{Event, Hash, Outcome, PAGE, PageRuns, Recording};
+use crate::{Event, Hash, Outcome, PAGE, PageRuns, Recording, SavedState};
 
 /// Why a replay cannot go on.
 #[derive(Debug, thiserror::Error)]
@@ -112,6 +112,17 @@ impl<'r> Replay<'r> {
         self.program.machine.tick()
     }
 
+    /// Bytes of memory that a copy of this state needs, about.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        let store = &self.program.machine.store;
+        let limits = store.limits();
+        let memories = (0..store.memories() as u32).filter_map(|address| store.memory(address));
+        let memories: usize = memories.map(|memory| memory.bytes().len()).sum();
+        let tables = if store.has_tables() { limits.table_entries as usize * 8 } else { 0 };
+        (1 << 20) + limits.stack_slots as usize * 8 + memories + tables + self.events.size()
+    }
+
     /// Goes to the end of a segment with the help of its snapshot.
     ///
     /// # Errors
@@ -127,10 +138,16 @@ impl<'r> Replay<'r> {
         let mut done: Vec<Vec<bool>> = Vec::new();
         let mut end = segment + 1;
         while end > first.unwrap_or(0) {
-            let (start, snapshots) = load_group(recording, first.unwrap_or(0), end)?;
+            let (start, snapshots) = load_group(recording, first.unwrap_or(0), end, segment)?;
             if end == segment + 1 {
-                let last = snapshots.last().ok_or(StateError("a snapshot"))?;
-                self.program.restore(&last.state)?;
+                let (state, _) = snapshots.last().ok_or(StateError("a snapshot"))?;
+                let state: SavedState = postcard::from_bytes(state)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                let expected = recording.segment(segment).ok_or(StateError("a snapshot"))?;
+                if state.machine.memory_pages != expected.memory_pages || state.machine.tick != expected.end {
+                    return Err(StateError("the snapshot belongs to another segment").into());
+                }
+                self.program.restore(&state)?;
                 for address in 0..self.program.machine.store.memories() as u32 {
                     let Some(memory) = self.program.machine.store.memory_mut(address) else { continue };
                     memory.clear();
@@ -140,7 +157,7 @@ impl<'r> Replay<'r> {
                     done.push(vec![false; memory.tracked_pages() as usize]);
                 }
             }
-            for (memory, page, bytes) in snapshots.iter().rev().flat_map(Snapshot::pages) {
+            for (memory, page, bytes) in snapshots.iter().rev().flat_map(|(_, pages)| pages.iter()) {
                 let done = done.get_mut(memory).and_then(|done| done.get_mut(page as usize));
                 let done = done.ok_or(StateError("the size of a memory"))?;
                 if !*done {
@@ -203,6 +220,10 @@ impl<'r> Replay<'r> {
     ) -> Result<(), ReplayError> {
         let limit = tick.min(self.recording.end());
         loop {
+            // A call before which a probe stopped is still waiting.
+            if self.tick() >= limit {
+                return Ok(());
+            }
             match self.program.advance_probed(limit, probe).map_err(|_| self.diverged(Mismatch::End))? {
                 Stop::Limit => return Ok(()),
                 Stop::Returned if self.tick() == self.recording.end() => return Ok(()),
@@ -296,10 +317,20 @@ const SMALL: u64 = 2 << 20;
 /// Most threads that load snapshots.
 const LOADERS: usize = 8;
 
+/// The encoded state and the pages of a snapshot.
+type Loaded = (Vec<u8>, SavedPages);
+
 /// Loads the snapshots before `end`, but none before `first`. Returns the
 /// number of the first loaded one. Reading and expanding them takes most of
 /// the time of a restore, so it happens on several threads.
-fn load_group(recording: &Recording, first: usize, end: usize) -> io::Result<(usize, Vec<Snapshot>)> {
+///
+/// Only the last state of the whole chain is needed, so all others are empty.
+fn load_group(
+    recording: &Recording,
+    first: usize,
+    end: usize,
+    last: usize,
+) -> io::Result<(usize, Vec<Loaded>)> {
     let mut start = end;
     let mut size = 0;
     while start > first {
@@ -311,8 +342,12 @@ fn load_group(recording: &Recording, first: usize, end: usize) -> io::Result<(us
         start -= 1;
     }
     let threads = LOADERS.min(end - start).min(std::thread::available_parallelism().map_or(1, usize::from));
+    let load = |index| {
+        let (state, pages) = recording.snapshot_parts(index)?;
+        io::Result::Ok((if index == last { state } else { Vec::new() }, pages))
+    };
     if threads < 2 || size < SMALL {
-        return Ok((start, (start..end).map(|index| recording.snapshot(index)).collect::<Result<_, _>>()?));
+        return Ok((start, (start..end).map(load).collect::<Result<_, _>>()?));
     }
     let next = AtomicUsize::new(start);
     let work = || {
@@ -322,10 +357,10 @@ fn load_group(recording: &Recording, first: usize, end: usize) -> io::Result<(us
             if index >= end {
                 return Ok(loaded);
             }
-            loaded.push((index, recording.snapshot(index)?));
+            loaded.push((index, load(index)?));
         }
     };
-    let results: Vec<io::Result<Vec<(usize, Snapshot)>>> = std::thread::scope(|scope| {
+    let results: Vec<io::Result<Vec<(usize, Loaded)>>> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
         workers
             .into_iter()

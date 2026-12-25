@@ -135,9 +135,10 @@ impl<W: Write> Encoder<W> {
 
         let events = chunk::compress(&[&part.events])?;
         self.bytes += chunk::write_chunk(&mut self.out, Kind::Events, &events)?;
-        let head = postcard::to_stdvec(&(&part.state, &changed)).map_err(encode)?;
-        let length = (head.len() as u64).to_le_bytes();
-        let mut content: Vec<&[u8]> = vec![&length, &head];
+        let state = postcard::to_stdvec(&part.state).map_err(encode)?;
+        let runs = postcard::to_stdvec(&changed).map_err(encode)?;
+        let lengths = [state.len(), runs.len()].map(|length| (length as u64).to_le_bytes());
+        let mut content: Vec<&[u8]> = vec![&lengths[0], &lengths[1], &state, &runs];
         for (memory, runs) in changed.iter().enumerate() {
             content.extend(runs.pages().map(|page| self.pages.page(memory, page)));
         }

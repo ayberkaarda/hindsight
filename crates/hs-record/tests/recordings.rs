@@ -11,7 +11,7 @@ use hs_record::{
     Guest, Host, Meta, Mismatch, OpenError, Options, Outcome, Recording, Replay, ReplayError, Reply, Spacing,
     Summary, record, verify,
 };
-use hs_vm::{Limits, Trap};
+use hs_vm::{Limits, Probe, Step, Trap};
 
 /// `next` writes a new number to the address and returns another one, `exit`
 /// ends the program.
@@ -353,6 +353,56 @@ fn verify_finds_invented_events() {
         assert_eq!(recording.damage(), None);
         assert!(verify(&recording).is_err(), "segment {segment}");
     }
+}
+
+/// Ticks near the end of the numbers would overflow in every sum.
+#[test]
+fn an_impossible_clock_is_refused() {
+    let recorded = recorded("clock", &rounds(""), CLOSE);
+    let bytes = fs::read(&recorded.path).unwrap();
+    let borders = borders(&bytes);
+    let mut segment = Recording::open(&recorded.path).unwrap().segment(0).unwrap().clone();
+    segment.end = u64::MAX - 5;
+    let content = postcard::to_stdvec(&segment).unwrap();
+    fs::write(&recorded.path, with_chunk(&bytes, &borders, 4, &content)).unwrap();
+    let recording = Recording::open(&recorded.path).unwrap();
+    assert!(recording.damage().is_some());
+    assert_eq!(recording.len(), 0);
+}
+
+/// Stops before each write of a host function.
+struct HostWrites(Vec<u64>);
+
+impl Probe for HostWrites {
+    fn step(&mut self, _: &Step<'_>) -> bool {
+        false
+    }
+
+    fn host_write(&mut self, tick: u64, _: u32, _: u32, _: usize) -> bool {
+        let new = !self.0.contains(&tick);
+        if new {
+            self.0.push(tick);
+        }
+        new
+    }
+}
+
+#[test]
+fn a_probe_stops_before_a_host_function() {
+    let recorded = recorded("probe", &rounds(""), CLOSE);
+    let recording = Recording::open(&recorded.path).unwrap();
+    let mut replay = Replay::new(&recording);
+    let mut probe = HostWrites(Vec::new());
+    while replay.tick() < recording.end() {
+        replay.run_probed(recording.end(), &mut probe).unwrap();
+        let tick = replay.tick();
+        replay.advance(tick).unwrap();
+        assert_eq!(replay.tick(), tick);
+    }
+    assert_eq!(probe.0.len(), 120);
+    let mut direct = Replay::new(&recording);
+    direct.advance(recording.end()).unwrap();
+    assert_eq!(replay.program.state(), direct.program.state());
 }
 
 #[test]
