@@ -30,24 +30,30 @@ Without optimisation nearly every variable has a place on the stack in memory. W
 | `<the function has not stored it yet>` | The first instructions of the function have not set up its frame. |
 | `(its place may hold something else by now)` | See below. |
 | `(the compiler kept only this constant)` | One constant is given for the whole block. LLVM does this even for the first value of a counter. |
-| `(declared on this line, it may have no value yet)` | The line can be executed in part. |
+| `(it may have no value yet)` | Some way to this instruction does not write to the variable. |
 
 Compilers give a local that is not needed any more to another variable. The information does not always end the first one, and a debugger that trusts it shows the value of a different variable. So for each local, `hs-query` follows all ways through the function from the start of the range in which the variable is valid to the current instruction. If a write to the local lies on some way, the value is marked. If it lies on every way and the variable is a parameter with a single place for the whole function, the parameter is gone.
+
+The opposite question is whether a variable has a value yet. The line of the declaration is not enough: a declaration can cover several lines, and Rust allows the first value to come later. So the same search looks for a write to the bytes of the variable, or for the computation of its address, which is how a function that fills an array gets it. An array that is filled in a loop keeps the mark, because the search cannot know that the loop runs at least once.
 
 ## Who wrote this variable?
 
 `find --variable account->next` follows the path to a place and searches for the last write to it, as described in [Time travel](time-travel.md). There are two rules on top:
 
 - If it is not certain that the place belongs to the variable, there is no search.
-- A variable on the stack shares its memory with variables of earlier calls. A write counts only if the call of the function was not left in between. Otherwise the answer is that this call did not write the variable.
+- With optimisation a place belongs to a variable only for a part of the function. A search forward ends where the place is given to the next variable, also if that happens with the write that was found.
+- A variable on the stack shares its memory with variables of earlier calls. A write counts only if the call of the function was not left in between. Otherwise the answer is that this call did not write the variable. A structure that was passed by value was written by the caller, so this rule does not apply to it.
+
+A bit field shares its bytes with its neighbours, so a write to them is no proof. The command refuses and names the bytes for a search with `--memory`.
 
 The path is followed at the moment of the question. If `account` itself changes later, the question is still about the account it pointed to.
 
 ## Correctness
 
 - `guests/rust/src/bin/shapes.rs` and `guests/c/shapes.c` contain values of all supported kinds. Every variable at every stop is compared with a reviewed snapshot, without and with optimisation. A value that has no mark must also be the same at both levels; this comparison found the wrong constants described above.
+- `corners.rs` and `corners.c` do the same for cases that are easily shown wrong: negative numbers in bit fields and tags, pointers with a length, names that hide each other, two files with one name, and variables that take turns in one place.
 - Steps in both directions are compared with a walk through a list of all executed instructions.
-- Debug information with random damage must lead to a value or an error, never to a crash, and memory for the index is limited to 1 GiB. The tests do this with some copies, and a fuzzer runs in CI.
+- Debug information with random damage must lead to a value or an error, never to a crash, and memory for the index is limited to 1 GiB. Tables that many entries share are counted for each use, so a small file cannot make reading slow. The tests do this with some copies, and a fuzzer runs in CI.
 
 ## Limits
 
