@@ -20,6 +20,7 @@ mod memory;
 mod module;
 mod num;
 mod ops;
+mod parts;
 mod probe;
 mod state;
 mod store;
@@ -33,7 +34,8 @@ pub use module::{
     Export, ExternType, FuncType, Function, GlobalType, Import, MemoryType, Module, ModuleError, TableType,
     ValType,
 };
+pub use parts::{Parts, Table};
 pub use probe::{Probe, Step};
 pub use state::{State, StateError};
-pub use store::{Extern, Limits, LinkError, Store};
+pub use store::{Extern, Func, Global, Limits, LinkError, Store};
 pub use trap::Trap;
