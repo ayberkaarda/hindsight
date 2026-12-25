@@ -12,7 +12,7 @@ setup:
 check: ui rust types-check shipped deny e2e
 
 # Format, lint and test the Rust workspace.
-rust: _frontend testsuite
+rust: _frontend testsuite guests
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked
@@ -30,6 +30,11 @@ testsuite:
 # Run the official test suite and write its report.
 testsuite-report $UPDATE_REPORT="1": testsuite
     cargo test --locked -p hs-vm --test spec
+
+# Compile the example programs to WebAssembly.
+guests:
+    cargo fmt --manifest-path guests/rust/Cargo.toml --check
+    cargo build --manifest-path guests/rust/Cargo.toml --release --target wasm32-wasip1 --locked
 
 # Compare random programs with Wasmtime for the given number of seconds.
 diff seconds="60":
