@@ -11,6 +11,7 @@ repository = "https://github.com/ayberkaarda/hindsight"
 publish = false
 
 [workspace.dependencies]
+hs-jit = { path = "crates/hs-jit" }
 hs-query = { path = "crates/hs-query" }
 hs-record = { path = "crates/hs-record" }
 hs-server = { path = "crates/hs-server" }
@@ -24,7 +25,9 @@ axum = { version = "=0.8.9", default-features = false, features = ["http1", "jso
 clap = { version = "=4.6.10", features = ["derive"] }
 getrandom = "=0.4.3"
 gimli = { version = "=0.34.1", default-features = false, features = ["read-all"] }
+iced-x86 = { version = "=1.22.0", default-features = false, features = ["std", "code_asm", "decoder", "intel"] }
 insta = "=1.49.0"
+memmap2 = "=0.9.12"
 postcard = { version = "=1.2.0", default-features = false, features = ["use-std"] }
 rustc-demangle = "=0.1.28"
 rust-embed = { version = "=8.14.0", features = ["debug-embed"] }
@@ -40,6 +43,7 @@ tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
 ts-rs = "=12.0.1"
 wasmparser = { version = "=0.264.0", default-features = false, features = ["std", "validate", "features", "hash-collections", "simd"] }
 wasm-encoder = { version = "=0.264.0", default-features = false, features = ["std"] }
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch"] }
 wasm-smith = { version = "=0.264.0", default-features = false }
 wasmtime = { version = "=52.0.1", default-features = false, features = ["cranelift", "gc", "gc-drc", "runtime", "std"] }
 wast = "=264.0.0"
@@ -64,6 +68,10 @@ codegen-units = 1
 # The interpreter is the subject of most tests and too slow without
 # optimisation. Its overflow checks stay on.
 [profile.dev.package.hs-vm]
+opt-level = 2
+
+# Has to compile a function at once.
+[profile.dev.package.iced-x86]
 opt-level = 2
 
 # Contains a copy of the interpreter for each kind of search.

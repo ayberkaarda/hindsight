@@ -1,0 +1,102 @@
+---
+source: crates/hs-jit/tests/listing.rs
+expression: "listing(\"(func $f (param $at i32) (result i32)\n           (i32.store offset=8 (local.get $at) (i32.load8_u (local.get $at)))\n           (global.set 0 (local.get $at))\n           (call $f (local.get $at)))\")"
+---
+0 0x0026  enter params=1 slots=3
+         0  sub rbp, 6
+         4  jb 0x0000000000000106
+         a  lea rax, [rbx+0x18]
+         e  cmp rax, [r15+0x10]
+        12  ja 0x0000000000000118
+        18  cmp r11, [r15+0x20]
+        1c  ja 0x0000000000000118
+        22  xorps xmm0, xmm0
+        25  movups [rbx+8], xmm0
+1 0x002a  s2 = i32.load8_u [s0 + 0]
+        29  mov rsi, [rbx]
+        2c  mov ecx, esi
+        2e  add rcx, 1
+        32  cmp rcx, r13
+        35  ja 0x000000000000012A
+        3b  movzx edi, byte ptr [r12+rcx-1]
+        41  mov [rbx+0x10], rdi
+2 0x002d  i32.store [s0 + 8], s2
+        45  mov ecx, esi
+        47  add rcx, 0xC
+        4b  cmp rcx, r13
+        4e  ja 0x000000000000013C
+        54  test ecx, 3
+        5a  jne 0x000000000000014E
+        60  lea rdx, [rcx-1]
+        64  shr rdx, 0xC
+        68  mov byte ptr [r14+rdx], 1
+        6d  mov [r12+rcx-4], edi
+3 0x0032  global0 = s0
+        72  mov rax, [r15+0x48]
+        76  mov eax, [rax]
+        78  shl rax, 4
+        7c  add rax, [r15+0x40]
+        80  mov [rax], rsi
+4 0x0036  s1 = s0
+        83  mov r8, rsi
+        86  mov [rbx+8], r8
+5 0x0036  call 0 args=s1..
+        8a  mov rax, rbx
+        8d  sub rax, [r15]
+        90  shr rax, 3
+        94  mov dword ptr [r11], 6
+        9b  mov [r11+4], eax
+        9f  mov eax, [r15+0x88]
+        a6  mov [r11+8], eax
+        aa  add r11, 0xC
+        ae  add rbx, 8
+        b2  mov edx, 0
+        b7  mov rax, [r15+0x70]
+        bb  jmp qword ptr [rax+rdx*8]
+6 0x0038  return s1
+        be  sub rbp, 1
+        c2  jb 0x0000000000000160
+        c8  mov edx, [r11-0xC]
+        cc  cmp edx, 0xFFFFFFFF
+        cf  je 0x0000000000000172
+        d5  mov eax, [r11-4]
+        d9  cmp eax, [r15+0x88]
+        e0  jne 0x0000000000000172
+        e6  mov r9, [rbx+8]
+        ea  mov r10, r9
+        ed  mov [rbx], r10
+        f0  mov eax, [r11-8]
+        f4  mov rcx, [r15]
+        f7  lea rbx, [rcx+rax*8]
+        fb  sub r11, 0xC
+        ff  mov rax, [r15+0x70]
+       103  jmp qword ptr [rax+rdx*8]
+stops
+       106  add rbp, 6
+       10a  mov edx, 0
+       10f  mov eax, 1
+       114  jmp qword ptr [r15+0x78]
+       118  add rbp, 6
+       11c  mov edx, 0
+       121  mov eax, 0
+       126  jmp qword ptr [r15+0x78]
+       12a  add rbp, 5
+       12e  mov edx, 1
+       133  mov eax, 0
+       138  jmp qword ptr [r15+0x78]
+       13c  add rbp, 4
+       140  mov edx, 2
+       145  mov eax, 0
+       14a  jmp qword ptr [r15+0x78]
+       14e  lea rdx, [rcx-4]
+       152  shr rdx, 0xC
+       156  mov byte ptr [r14+rdx], 1
+       15b  jmp 0x0000000000000060
+       160  add rbp, 1
+       164  mov edx, 6
+       169  mov eax, 1
+       16e  jmp qword ptr [r15+0x78]
+       172  add rbp, 1
+       176  mov edx, 6
+       17b  mov eax, 0
+       180  jmp qword ptr [r15+0x78]

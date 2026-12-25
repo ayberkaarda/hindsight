@@ -14,6 +14,7 @@ thiserror.workspace = true
 wasmparser.workspace = true
 
 [dev-dependencies]
+hs-jit.workspace = true
 insta.workspace = true
 wast.workspace = true
 wat.workspace = true

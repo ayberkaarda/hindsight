@@ -1,0 +1,62 @@
+---
+source: crates/hs-jit/tests/listing.rs
+expression: "listing(\"(func (param f64 f64) (result f64) (f64.add (f64.mul (local.get 0) (local.get 1)) (local.get 0)))\")"
+---
+0 0x0027  enter params=2 slots=4
+         0  sub rbp, 4
+         4  jb short 0x0000000000000081
+         6  lea rax, [rbx+0x20]
+         a  cmp rax, [r15+0x10]
+         e  ja 0x0000000000000093
+        14  cmp r11, [r15+0x20]
+        18  ja short 0x0000000000000093
+        1a  xorps xmm0, xmm0
+        1d  movups [rbx+0x10], xmm0
+1 0x002b  s2 = f64.mul s0, s1
+        21  movq xmm2, [rbx]
+        25  movq xmm3, [rbx+8]
+        2a  movaps xmm4, xmm2
+        2d  mulsd xmm4, xmm3
+        31  ucomisd xmm4, xmm4
+        35  jp short 0x00000000000000A5
+        37  movq [rbx+0x10], xmm4
+2 0x002e  s2 = f64.add s2, s0
+        3c  movaps xmm5, xmm4
+        3f  addsd xmm5, xmm2
+        43  ucomisd xmm5, xmm5
+        47  jp short 0x00000000000000B6
+        49  movq [rbx+0x10], xmm5
+3 0x002f  return s2
+        4e  mov edx, [r11-0xC]
+        52  cmp edx, 0xFFFFFFFF
+        55  je short 0x00000000000000C7
+        57  mov eax, [r11-4]
+        5b  cmp eax, [r15+0x88]
+        62  jne short 0x00000000000000C7
+        64  movaps xmm6, xmm5
+        67  movq [rbx], xmm6
+        6b  mov eax, [r11-8]
+        6f  mov rcx, [r15]
+        72  lea rbx, [rcx+rax*8]
+        76  sub r11, 0xC
+        7a  mov rax, [r15+0x70]
+        7e  jmp qword ptr [rax+rdx*8]
+stops
+        81  add rbp, 4
+        85  mov edx, 0
+        8a  mov eax, 1
+        8f  jmp qword ptr [r15+0x78]
+        93  add rbp, 4
+        97  mov edx, 0
+        9c  mov eax, 0
+        a1  jmp qword ptr [r15+0x78]
+        a5  mov rax, 0x7FF8000000000000
+        af  movq xmm4, rax
+        b4  jmp short 0x0000000000000037
+        b6  mov rax, 0x7FF8000000000000
+        c0  movq xmm5, rax
+        c5  jmp short 0x0000000000000049
+        c7  add rbp, 1
+        cb  mov edx, 3
+        d0  mov eax, 0
+        d5  jmp qword ptr [r15+0x78]
