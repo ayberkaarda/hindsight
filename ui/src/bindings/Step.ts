@@ -3,4 +3,4 @@
 /**
  * A way to move. Each one exists in both directions.
  */
-export type Step = "lineBack" | "line" | "intoBack" | "into" | "outBack" | "out" | "runBack" | "run";
+export type Step = "lineBack" | "line" | "intoBack" | "into" | "outBack" | "out" | "runBack" | "run" | "instructionBack" | "instruction";

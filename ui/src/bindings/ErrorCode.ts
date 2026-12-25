@@ -3,4 +3,4 @@
 /**
  * The reason of a failed request.
  */
-export type ErrorCode = "foreign_host" | "foreign_origin" | "bad_token" | "unknown_endpoint" | "bad_request" | "no_recording" | "file_unreadable" | "not_a_recording" | "format_version" | "engine_version" | "damaged_start" | "bad_program" | "out_of_range" | "cancelled" | "replay_failed" | "no_symbols" | "no_frame" | "bad_path" | "uncertain" | "shared_bytes" | "no_place" | "not_written" | "not_written_again" | "no_file" | "many_files" | "no_code" | "outside_memory" | "no_source" | "internal";
+export type ErrorCode = "foreign_host" | "foreign_origin" | "bad_token" | "unknown_endpoint" | "bad_request" | "no_recording" | "file_unreadable" | "not_a_recording" | "format_version" | "engine_version" | "damaged_start" | "bad_program" | "out_of_range" | "cancelled" | "replay_failed" | "no_symbols" | "no_frame" | "bad_path" | "uncertain" | "shared_bytes" | "no_place" | "not_in_memory" | "not_written" | "not_written_again" | "no_file" | "many_files" | "no_code" | "outside_memory" | "no_source" | "internal";

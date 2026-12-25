@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { get, takeToken } from "./client.ts";
+import { request, takeToken } from "./client.ts";
 
 const answer = (status: number, body: string) =>
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status })));
@@ -26,12 +26,12 @@ describe("the token", () => {
 describe("a request", () => {
   it("returns a checked answer", async () => {
     answer(200, '{"ticks":3}');
-    await expect(get("t", "x", z.object({ ticks: z.number() }))).resolves.toEqual({ ticks: 3 });
+    await expect(request("t", "x", z.object({ ticks: z.number() }))).resolves.toEqual({ ticks: 3 });
   });
 
   it("keeps the code of the server", async () => {
     answer(404, '{"code":"no_recording","messageKey":"error.noRecording","details":{}}');
-    await expect(get("t", "x", z.unknown())).rejects.toMatchObject({ code: "no_recording" });
+    await expect(request("t", "x", z.unknown())).rejects.toMatchObject({ code: "no_recording" });
   });
 
   it.each([
@@ -40,11 +40,21 @@ describe("a request", () => {
     [500, "{}"],
   ])("refuses a strange answer (%i, %s)", async (status, body) => {
     answer(status, body);
-    await expect(get("t", "x", z.object({ ticks: z.number() }))).rejects.toMatchObject({ code: "unreadable" });
+    await expect(request("t", "x", z.object({ ticks: z.number() }))).rejects.toMatchObject({ code: "unreadable" });
   });
 
   it("says when the server is gone", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("failed")));
-    await expect(get("t", "x", z.unknown())).rejects.toMatchObject({ code: "unreachable" });
+    await expect(request("t", "x", z.unknown())).rejects.toMatchObject({ code: "unreachable" });
+  });
+});
+
+it("sends a question as JSON", async () => {
+  answer(200, "3");
+  await request("t", "jump", z.number(), { body: { tick: 3 } });
+  expect(fetch).toHaveBeenCalledWith("/api/jump", {
+    method: "POST",
+    body: '{"tick":3}',
+    headers: { authorization: "Bearer t", "content-type": "application/json" },
   });
 });
