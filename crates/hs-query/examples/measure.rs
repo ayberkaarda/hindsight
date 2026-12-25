@@ -16,7 +16,7 @@ use hs_wasi::{Config, Wasi};
 
 const QUESTIONS: usize = 60;
 /// Least and most million ticks between snapshots, and ticks for each page
-const SPACINGS: [(u64, u64, u64); 3] = [(25, 100, 5_000), (50, 200, 10_000), (50, 400, 20_000)];
+const SPACINGS: [(u64, u64, u64); 3] = [(50, 200, 10_000), (50, 400, 20_000), (100, 800, 40_000)];
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
