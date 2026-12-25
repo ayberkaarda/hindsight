@@ -507,6 +507,7 @@ name = "hindsight-fuzz"
 version = "0.0.0"
 dependencies = [
  "hs-diff",
+ "hs-query",
  "hs-record",
  "hs-vm",
  "libfuzzer-sys",
@@ -521,6 +522,15 @@ dependencies = [
  "wasm-encoder",
  "wasm-smith",
  "wasmtime",
+]
+
+[[package]]
+name = "hs-query"
+version = "0.1.0"
+dependencies = [
+ "hs-record",
+ "hs-vm",
+ "thiserror",
 ]
 
 [[package]]
