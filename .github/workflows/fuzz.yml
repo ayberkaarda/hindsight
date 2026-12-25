@@ -1,11 +1,12 @@
 name: fuzz
 
-# Any file as a module, and random programs against Wasmtime, for ten minutes
-# each: when the machine changes, once a week, and on request.
+# Any file as a module or as a recording, and random programs against
+# Wasmtime, for ten minutes each: when the machine changes, once a week, and on request.
 on:
   pull_request:
     paths:
       - crates/hs-diff/**
+      - crates/hs-record/**
       - crates/hs-vm/**
       - fuzz/**
       - .github/workflows/fuzz.yml
@@ -28,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [module, compare]
+        target: [module, compare, recording]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -40,10 +41,15 @@ jobs:
       - run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
       - run: cargo "+$FUZZ_TOOLCHAIN" install cargo-fuzz --version 0.13.2 --locked
       - run: mkdir -p "fuzz/corpus/$TARGET"
+      - name: Start from a real recording
+        if: matrix.target == 'recording'
+        env:
+          KEEP_RECORDINGS: ${{ github.workspace }}/fuzz/corpus/recording
+        run: cargo test --locked -p hs-record --test recordings every_way_to_end
       - name: Fuzz for 10 minutes
         run: >
           cargo "+$FUZZ_TOOLCHAIN" fuzz run "$TARGET" --
-          -max_total_time=600 -max_len=16384 -timeout=20 -print_final_stats=1
+          -max_total_time=600 -max_len=65536 -timeout=20 -print_final_stats=1
       - name: Keep the failing input
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
