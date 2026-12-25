@@ -60,6 +60,11 @@ enum CliError {
     },
     #[error("{0} exists already. Use --force to replace it")]
     Exists(String),
+    #[error(
+        "the recording would be inside of {0}, where the program could change it. \
+         Choose another place with --output"
+    )]
+    Inside(String),
     #[error("{path} cannot be opened")]
     Open {
         path: String,

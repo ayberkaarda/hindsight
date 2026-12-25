@@ -107,6 +107,59 @@ fn code_and_environment() {
     assert!(text.contains("GREETING") && !text.contains("hello"), "{text}");
 }
 
+/// The program closes the standard output and writes a file with its number.
+#[test]
+fn a_replay_shows_only_the_streams() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data");
+    fs::create_dir(&data).unwrap();
+    let text = r#"(module
+        (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
+        (import "wasi_snapshot_preview1" "path_open"
+            (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 0) "\10\00\00\00\05\00\00\00")
+        (data (i32.const 16) "text\n")
+        (func (export "_start")
+            (drop (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 100)))
+            (drop (call $close (i32.const 1)))
+            (drop (call $open (i32.const 3) (i32.const 0) (i32.const 16) (i32.const 4) (i32.const 1)
+                (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 100)))
+            (if (i32.ne (i32.load (i32.const 100)) (i32.const 1)) (then unreachable))
+            (drop (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 100)))))"#;
+    let module = folder.path().join("close.wat").display().to_string();
+    fs::write(&module, wat::parse_str(text).unwrap()).unwrap();
+    let file = folder.path().join("test.hsr").display().to_string();
+    let recording = run(&["record", "--dir", data.to_str().unwrap(), "--output", &file, &module], "");
+    assert_eq!(recording.stdout, b"text\n", "{}", String::from_utf8_lossy(&recording.stderr));
+    assert_eq!(fs::read(data.join("text")).unwrap(), b"text\n");
+    assert_eq!(run(&["replay", &file], "").stdout, b"text\n");
+}
+
+#[test]
+fn a_recording_is_not_put_where_the_program_can_change_it() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::create_dir(folder.path().join("below")).unwrap();
+    let file = folder.path().join("below/test.hsr");
+    let module = guest("code").display().to_string();
+    let directory = folder.path().to_str().unwrap();
+    let recording = run(&["record", "--dir", directory, "--output", file.to_str().unwrap(), &module], "");
+    assert!(!recording.status.success() && !file.exists());
+    assert!(String::from_utf8_lossy(&recording.stderr).contains("--output"));
+}
+
+#[test]
+fn a_module_that_is_no_program_replaces_nothing() {
+    let recorded = recorded("code", &[], &[], "");
+    let before = fs::read(&recorded.file).unwrap();
+    let module = recorded.folder.path().join("empty.wasm");
+    fs::write(&module, b"\0asm\x01\0\0\0").unwrap();
+    let again = run(&["record", "--force", "--output", &recorded.file, module.to_str().unwrap()], "");
+    assert!(!again.status.success());
+    assert_eq!(fs::read(&recorded.file).unwrap(), before);
+}
+
 #[test]
 fn an_existing_file_is_kept() {
     let recorded = recorded("code", &[], &[], "");

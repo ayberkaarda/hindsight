@@ -2,11 +2,12 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::Args;
-use hs_record::{Meta, Options, Outcome};
+use hs_record::{Meta, Options, Outcome, Program, RecordError};
 use hs_vm::{Limits, Module};
 use hs_wasi::{Config, Directory, Wasi};
 
@@ -69,13 +70,19 @@ pub(crate) fn record(options: Record) -> Result<(), CliError> {
     };
     // Everything that can be wrong with the program is found before a file is
     // created or replaced.
+    let given: Vec<PathBuf> = options.directories.iter().map(|directory| directory.host.clone()).collect();
     let config = Config {
         arguments: meta.arguments.clone(),
         environment: meta.environment.clone(),
         directories: options.directories,
         ..Config::new(&name)
     };
-    let mut host = Wasi::new(&Module::new(&bytes)?, config)?;
+    let module = Arc::new(Module::new(&bytes)?);
+    let mut host = Wasi::new(&module, config)?;
+    Program::new(module, meta.limits).map_err(RecordError::from)?;
+    if let Some(directory) = given.iter().find(|directory| contains(directory, &output)) {
+        return Err(CliError::Inside(directory.display().to_string()));
+    }
 
     let path = output.display().to_string();
     let file = if options.force { File::create(&output) } else { File::create_new(&output) };
@@ -100,6 +107,15 @@ pub(crate) fn record(options: Record) -> Result<(), CliError> {
         summary.bytes
     );
     Ok(())
+}
+
+/// Whether a file that may not exist yet is in a directory or below it.
+fn contains(directory: &Path, file: &Path) -> bool {
+    let parent = file.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    match (directory.canonicalize(), parent.canonicalize()) {
+        (Ok(directory), Ok(parent)) => parent.starts_with(directory),
+        _ => false,
+    }
 }
 
 pub(crate) fn describe(outcome: Outcome) -> String {

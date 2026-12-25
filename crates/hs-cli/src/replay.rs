@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use hs_record::{Recording, verify};
+use hs_wasi::{Stream, Streams};
 
 use crate::CliError;
 use crate::record::describe;
@@ -54,10 +55,11 @@ pub(crate) fn replay(options: &Replay) -> Result<(), CliError> {
     }
     let (mut out, mut errors) = (io::stdout().lock(), io::stderr().lock());
     let mut replay = hs_record::Replay::new(&recording);
-    replay.run_with(recording.end(), |call| match hs_wasi::written(call) {
-        Some((1, bytes)) => out.write_all(&bytes),
-        Some((2, bytes)) => errors.write_all(&bytes),
-        _ => Ok(()),
+    let mut streams = Streams::default();
+    replay.run_with(recording.end(), |call| match streams.observe(call) {
+        Some((Stream::Output, bytes)) => out.write_all(&bytes),
+        Some((Stream::Errors, bytes)) => errors.write_all(&bytes),
+        None => Ok(()),
     })?;
     out.flush().map_err(CliError::Output)?;
     if let Some(outcome) = recording.outcome() {
