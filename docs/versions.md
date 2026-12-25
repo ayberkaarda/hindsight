@@ -18,6 +18,8 @@ Checked on 2026-12-25. The complete Rust set, including the packages of later ph
 | Package | Version | Needed by |
 |---|---|---|
 | tower | 0.5 | tests of the server without a network port |
+| wasm-encoder, wat, arbitrary | 0.264.0, 1.264.0, 1.5.0 | tests and random programs |
+| cargo-fuzz | 0.13.2 with nightly-2026-09-12 | CI only |
 | @eslint/js | 10.0.1 | eslint |
 | @types/node, @types/react, @types/react-dom | see `ui/package.json` | type checking |
 | @fontsource-variable/chivo, chivo-mono | 5.3.1 | the approved design |

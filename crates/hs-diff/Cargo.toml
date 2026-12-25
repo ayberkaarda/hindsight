@@ -1,0 +1,19 @@
+[package]
+name = "hs-diff"
+description = "Compares the virtual machine with Wasmtime on random programs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+arbitrary.workspace = true
+hs-vm.workspace = true
+wasm-encoder.workspace = true
+wasm-smith.workspace = true
+wasmtime.workspace = true
+
+[lints]
+workspace = true

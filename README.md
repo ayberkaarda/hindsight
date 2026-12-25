@@ -2,7 +2,7 @@
 
 A time-travel debugger for WebAssembly programs. Record a program once, then move through its execution in both directions and ask who last wrote a value.
 
-**Status: under construction.** The first phase is done: the workspace, the local server and an empty interface. Nothing can be recorded yet.
+**Status: under construction.** The virtual machine runs WebAssembly 2.0 programs without SIMD, counts every instruction and can stop at any of them. Nothing can be recorded yet.
 
 ## Build
 
@@ -18,6 +18,8 @@ cargo run -p hs-cli -- serve
 
 - [Decisions with alternatives](docs/adr)
 - [Small decisions](docs/DECISIONS.md)
+- [How the interpreter works](docs/internals/interpreter.md)
+- [Results of the official WebAssembly test suite](docs/testsuite.md)
 - [Version report](docs/versions.md)
 
 ## Prior art

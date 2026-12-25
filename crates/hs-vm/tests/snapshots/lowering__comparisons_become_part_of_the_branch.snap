@@ -1,0 +1,14 @@
+---
+source: crates/hs-vm/tests/lowering.rs
+expression: "listing(\"(func $clamp (param $x i64) (result i64)\n           (if (i64.lt_s (local.get $x) (i64.const 0)) (then (return (i64.const 0))))\n           (if (i32.eqz (i64.gt_u (i64.const 100000) (local.get $x))) (then (return (i64.const 100000))))\n           (local.get $x))\")"
+---
+function 0 clamp
+    0 0x001e  enter params=1 slots=3
+    1 0x0023  br 4 if i64.ge_s s0, 0
+    2 0x0027  s1 = 0
+    3 0x0027  return s1
+    4 0x002f  s1 = i64.lt_u s0, 100000
+    5 0x0031  br 8 if s1
+    6 0x0037  s1 = 100000
+    7 0x0037  return s1
+    8 0x003b  return s0

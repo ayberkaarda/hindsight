@@ -1,0 +1,17 @@
+---
+source: crates/hs-vm/tests/lowering.rs
+expression: "listing(\"(func $swap (param $a i32) (param $b i32) (result i32 i32)\n           (local.get $a) (local.get $b)\n           (local.set $a (i32.const 7))\n           (local.set $b))\n         (func $before (param $a i32) (result i32)\n           (local.get $a)\n           (local.set $a (i32.add (local.get $a) (i32.const 1)))\n           (i32.mul (local.get $a)))\".replace(\"(local.set $b))\",\n\"(local.set $b) (local.get $a))\").as_str())"
+---
+function 0 swap
+    0 0x0026  enter params=2 slots=5
+    1 0x002c  s2 = s0
+    2 0x002c  s0 = 7
+    3 0x0032  s3 = s0
+    4 0x0032  return s2.. count=2
+function 1 before
+    5 0x0035  enter params=1 slots=4
+    6 0x003b  s2 = i32.add s0, 1
+    7 0x003c  s1 = s0
+    8 0x003c  s0 = s2
+    9 0x0040  s1 = i32.mul s1, s0
+   10 0x0041  return s1
