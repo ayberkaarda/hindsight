@@ -18,6 +18,9 @@ pub(crate) struct Replay {
     /// showing the output
     #[arg(long)]
     verify: bool,
+    /// Do not compile the program. The results are the same, but it is slower
+    #[arg(long)]
+    interpret: bool,
 }
 
 #[derive(Debug, Args)]
@@ -41,7 +44,10 @@ pub(crate) fn open(path: &Path) -> Result<Recording, CliError> {
 }
 
 pub(crate) fn replay(options: &Replay) -> Result<(), CliError> {
-    let recording = open(&options.recording)?;
+    let mut recording = open(&options.recording)?;
+    if options.interpret {
+        recording.interpret();
+    }
     if options.verify {
         let verified = verify(&recording)?;
         let mut out = io::stdout().lock();

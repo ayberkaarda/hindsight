@@ -35,6 +35,10 @@ pub(crate) struct Record {
     /// sees no others. Can be repeated.
     #[arg(long = "env", value_name = "NAME=VALUE", value_parser = variable)]
     environment: Vec<(String, String)>,
+    /// Do not compile the program. The recording is the same, but it takes
+    /// longer
+    #[arg(long)]
+    interpret: bool,
 }
 
 fn directory(text: &str) -> Result<Directory, String> {
@@ -97,7 +101,7 @@ pub(crate) fn record(options: Record) -> Result<(), CliError> {
         &meta,
         &mut host,
         BufWriter::new(file),
-        Options { stop: Some(&STOP), ..Options::default() },
+        Options { stop: Some(&STOP), interpret: options.interpret, ..Options::default() },
     )?;
     eprintln!(
         "{}. {} instructions, {} host calls, {} bytes.",

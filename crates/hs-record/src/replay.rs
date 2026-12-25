@@ -1,13 +1,13 @@
 //! Runs a recording again. No function outside the machine is called.
 
 use std::io;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hs_vm::{CallError, Probe, StateError};
 
 use crate::hash::Pages;
 use crate::open::{Events, SavedPages, pages_size};
 use crate::program::{Program, Stop};
+use crate::threads::parallel;
 use crate::{Event, Hash, Outcome, PAGE, PageRuns, Recording, SavedState};
 
 /// Why a replay cannot go on.
@@ -224,7 +224,12 @@ impl<'r> Replay<'r> {
             if self.tick() >= limit {
                 return Ok(());
             }
-            match self.program.advance_probed(limit, probe).map_err(|_| self.diverged(Mismatch::End))? {
+            let stop = if P::ACTIVE {
+                self.program.advance_probed(limit, probe)
+            } else {
+                self.program.advance(limit)
+            };
+            match stop.map_err(|_| self.diverged(Mismatch::End))? {
                 Stop::Limit => return Ok(()),
                 Stop::Returned if self.tick() == self.recording.end() => return Ok(()),
                 Stop::Host(call) => {
@@ -314,8 +319,6 @@ impl<'r> Replay<'r> {
 const GROUP: u64 = 512 << 20;
 /// Below this size starting threads takes longer than loading.
 const SMALL: u64 = 2 << 20;
-/// Most threads that load snapshots.
-const LOADERS: usize = 8;
 
 /// The encoded state and the pages of a snapshot.
 type Loaded = (Vec<u8>, SavedPages);
@@ -341,38 +344,16 @@ fn load_group(
         size += more;
         start -= 1;
     }
-    let threads = LOADERS.min(end - start).min(std::thread::available_parallelism().map_or(1, usize::from));
     let load = |index| {
         let (state, pages) = recording.snapshot_parts(index)?;
         io::Result::Ok((if index == last { state } else { Vec::new() }, pages))
     };
-    if threads < 2 || size < SMALL {
-        return Ok((start, (start..end).map(load).collect::<Result<_, _>>()?));
-    }
-    let next = AtomicUsize::new(start);
-    let work = || {
-        let mut loaded = Vec::new();
-        loop {
-            let index = next.fetch_add(1, Ordering::Relaxed);
-            if index >= end {
-                return Ok(loaded);
-            }
-            loaded.push((index, load(index)?));
-        }
+    let loaded = if size < SMALL {
+        (start..end).map(load).collect::<Result<_, _>>()?
+    } else {
+        parallel(end - start, |number| load(start + number)).into_iter().collect::<Result<_, _>>()?
     };
-    let results: Vec<io::Result<Vec<(usize, Loaded)>>> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-        workers
-            .into_iter()
-            .map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-            .collect()
-    });
-    let mut all = Vec::new();
-    for result in results {
-        all.extend(result?);
-    }
-    all.sort_unstable_by_key(|(index, _)| *index);
-    Ok((start, all.into_iter().map(|(_, snapshot)| snapshot).collect()))
+    Ok((start, loaded))
 }
 
 fn clear_written(program: &mut Program) {

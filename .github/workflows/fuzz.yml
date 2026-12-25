@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - crates/hs-diff/**
+      - crates/hs-jit/**
       - crates/hs-query/**
       - crates/hs-record/**
       - crates/hs-symbols/**

@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 blake3.workspace = true
+hs-jit.workspace = true
 hs-vm.workspace = true
 postcard.workspace = true
 serde.workspace = true

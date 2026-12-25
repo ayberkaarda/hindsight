@@ -75,21 +75,22 @@ pub enum Extern {
     Global(u32),
 }
 
+/// A function in a [`Store`]. The layout is fixed for compiled code.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Code {
-    Defined {
-        instance: u32,
-        function: u32,
-    },
-    /// The number has a meaning only for the caller of the machine.
-    Host(u32),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Func {
+#[repr(C)]
+pub struct Func {
     /// Index into the types of the store
     pub ty: u32,
-    pub code: Code,
+    /// The instance with the code, or [`Self::HOST`]
+    pub instance: u32,
+    /// Position of the first instruction. For a function outside the machine
+    /// a number that has a meaning only for the caller of the machine.
+    pub start: u32,
+}
+
+impl Func {
+    /// Marks a function outside the machine. No instance has this number.
+    pub const HOST: u32 = u32::MAX;
 }
 
 #[derive(Debug, Clone)]
@@ -114,9 +115,13 @@ impl Table {
     }
 }
 
+/// A global variable in a [`Store`]. The layout is fixed for compiled code.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Global {
+#[repr(C)]
+pub struct Global {
+    /// The value as a slot
     pub value: u64,
+    /// The type
     pub ty: GlobalType,
 }
 
@@ -222,7 +227,7 @@ impl Store {
     /// Adds a function that the caller of the machine executes.
     pub fn add_host_func(&mut self, ty: &FuncType, id: u32) -> Extern {
         let ty = self.intern(ty);
-        self.funcs.push(Func { ty, code: Code::Host(id) });
+        self.funcs.push(Func { ty, instance: Func::HOST, start: id });
         Extern::Func(self.funcs.len() as u32 - 1)
     }
 
@@ -293,11 +298,10 @@ impl Store {
             }
         }
         let number = self.instances.len() as u32;
-        for (function, defined) in module.functions.iter().enumerate() {
+        for defined in &module.functions {
             let ty = instance.types[defined.ty as usize];
-            let code = Code::Defined { instance: number, function: function as u32 };
             instance.funcs.push(self.funcs.len() as u32);
-            self.funcs.push(Func { ty, code });
+            self.funcs.push(Func { ty, instance: number, start: defined.code.start });
         }
         for (ty, init) in &module.globals {
             let value = self.evaluate(&instance, *init);
@@ -423,10 +427,8 @@ impl Store {
     /// The number given to [`Self::add_host_func`], if this is such a function.
     #[must_use]
     pub fn host_id(&self, address: u32) -> Option<u32> {
-        match self.funcs.get(address as usize)?.code {
-            Code::Host(id) => Some(id),
-            Code::Defined { .. } => None,
-        }
+        let func = self.funcs.get(address as usize)?;
+        (func.instance == Func::HOST).then_some(func.start)
     }
 
     /// The value and the type of a global.

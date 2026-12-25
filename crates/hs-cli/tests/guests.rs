@@ -440,3 +440,24 @@ fn source_files_with_equal_names() {
     assert!(find("other/corners.c:4").contains("twice  other/corners.c:4"));
     assert!(find("s.c:9").contains("no source file"));
 }
+
+/// Which engine ran a program cannot be seen in its recording.
+#[test]
+fn both_engines_write_the_same_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let module = guest("kernels").display().to_string();
+    for kernel in ["planets", "calls", "words", "sort"] {
+        let files = ["compiled", "interpreted"].map(|name| {
+            let file = folder.path().join(name).display().to_string();
+            let options: &[&str] = if name == "interpreted" { &["--interpret"] } else { &[] };
+            let all = [&["record", "--force", "--output", &file], options, &[&module, kernel, "1"]].concat();
+            assert!(run(&all, "").status.success());
+            file
+        });
+        assert!(fs::read(&files[0]).unwrap() == fs::read(&files[1]).unwrap(), "{kernel}");
+        for options in [&["--verify"][..], &["--verify", "--interpret"]] {
+            let verified = run(&[&["replay", &files[0]], options].concat(), "");
+            assert!(verified.status.success(), "{}", String::from_utf8_lossy(&verified.stderr));
+        }
+    }
+}

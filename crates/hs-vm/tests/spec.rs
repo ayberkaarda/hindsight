@@ -1,4 +1,5 @@
-//! Runs the official WebAssembly test suite.
+//! Runs the official WebAssembly test suite with the interpreter and with
+//! compiled code. Both must also stop in the same states.
 //!
 //! `docs/testsuite.md` lists what was skipped and why. The test fails if the
 //! list is out of date, so a skipped file can never go unnoticed. Set
@@ -8,10 +9,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use hs_jit::Engine;
 use hs_vm::{
     Exit, Extern, FuncType, GlobalType, Limits, LinkError, Machine, MemoryType, Module, ModuleError, Store,
     TableType, Trap, ValType,
@@ -48,6 +51,8 @@ struct Report {
     skipped: usize,
     reasons: BTreeSet<String>,
     failures: Vec<String>,
+    /// Of all states in which a run stopped
+    states: u64,
 }
 
 struct Runner {
@@ -58,10 +63,13 @@ struct Runner {
     named: HashMap<String, Result<u32, String>>,
     registered: HashMap<String, Result<u32, String>>,
     definitions: HashMap<Option<String>, Result<Arc<Module>, String>>,
+    /// The compiler, if it is its turn
+    engine: Option<Engine>,
+    states: DefaultHasher,
 }
 
 impl Runner {
-    fn new() -> Self {
+    fn new(engine: Option<Engine>) -> Self {
         use ValType::{F32, F64, FuncRef, I32, I64};
         let mut store = Store::new(Limits::default());
         let mut spectest = HashMap::new();
@@ -97,6 +105,8 @@ impl Runner {
             named: HashMap::new(),
             registered: HashMap::new(),
             definitions: HashMap::new(),
+            engine,
+            states: DefaultHasher::new(),
         }
     }
 
@@ -145,12 +155,30 @@ impl Runner {
         self.machine.call(func, arguments).map_err(|error| Miss::Failed(error.to_string()))?;
         loop {
             // Small steps check that a run can be interrupted anywhere.
-            match self.machine.run(self.machine.tick() + 1000) {
+            let limit = self.machine.tick() + 1000;
+            let exit = match &mut self.engine {
+                Some(engine) => engine.run(&mut self.machine, limit),
+                None => self.machine.run(limit),
+            };
+            self.remember_state();
+            match exit {
                 Exit::Limit => {}
                 Exit::Host(_) => self.machine.finish_host_call(&[]).unwrap(),
                 Exit::Finished => return Ok(Ok(self.machine.results(results).to_vec())),
                 Exit::Trapped(trap) => return Ok(Err(trap)),
             }
+        }
+    }
+
+    /// Adds the state and everything written since the last call.
+    fn remember_state(&mut self) {
+        self.machine.state().hash(&mut self.states);
+        for address in 0..self.machine.store.memories() as u32 {
+            let memory = self.machine.store.memory_mut(address).unwrap();
+            for page in memory.written_pages() {
+                (page, memory.tracked_page(page).unwrap()).hash(&mut self.states);
+            }
+            memory.clear_written();
         }
     }
 
@@ -378,7 +406,7 @@ fn core_returned(value: u64, expected: &WastRetCore<'_>) -> Outcome<bool> {
     })
 }
 
-fn run_file(path: &Path) -> Report {
+fn run_file(path: &Path, engine: Option<Engine>) -> Report {
     let mut report = Report::default();
     let text = std::fs::read_to_string(path).unwrap();
     let mut lexer = wast::lexer::Lexer::new(&text);
@@ -395,7 +423,7 @@ fn run_file(path: &Path) -> Report {
             return report;
         }
     };
-    let mut runner = Runner::new();
+    let mut runner = Runner::new(engine);
     for directive in script.directives {
         let line = directive.span().linecol_in(&text).0 + 1;
         let mut outcome = runner.directive(directive);
@@ -417,10 +445,11 @@ fn run_file(path: &Path) -> Report {
             Err(Miss::Failed(error)) => report.failures.push(format!("line {line}: {error}")),
         }
     }
+    report.states = runner.states.finish();
     report
 }
 
-fn run_all(files: &[PathBuf]) -> BTreeMap<String, Report> {
+fn run_all(files: &[PathBuf], engine: Option<&Engine>) -> BTreeMap<String, Report> {
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(2, usize::from).min(files.len());
     std::thread::scope(|scope| {
@@ -428,7 +457,7 @@ fn run_all(files: &[PathBuf]) -> BTreeMap<String, Report> {
             let mut reports = Vec::new();
             while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
                 let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-                reports.push((name, run_file(path)));
+                reports.push((name, run_file(path, engine.cloned())));
             }
             reports
         };
@@ -442,7 +471,7 @@ const INTRODUCTION: &str = "\
 
 Written by `just testsuite-report`; `cargo test` fails if it is out of date.
 
-The suite runs in two versions. 2.0 is the last state before the features of WebAssembly 3.0 were mixed \
+The suite runs with the interpreter and with compiled code, in two versions. 2.0 is the last state before the features of WebAssembly 3.0 were mixed \
 into the files; it covers the supported set best. 3.0 is the state of December 2026.
 
 A directive is skipped only if its module uses a feature outside the supported set, or if it depends on such \
@@ -485,14 +514,22 @@ fn official_test_suite() {
         files.sort();
         assert!(!files.is_empty(), "run `just testsuite` first");
 
-        let reports = run_all(&files);
+        let reports = run_all(&files, None);
+        let engine = Engine::default();
+        let compiled = run_all(&files, Engine::is_supported().then_some(&engine));
+        #[cfg(target_arch = "x86_64")]
+        assert!(Engine::is_supported(), "this processor is too old to compare the engines");
         let failures: Vec<_> = reports
             .iter()
+            .chain(&compiled)
             .flat_map(|(name, report)| {
                 report.failures.iter().map(move |failure| format!("{name}: {failure}"))
             })
             .collect();
         assert!(failures.is_empty(), "{version}: {} failures:\n{}", failures.len(), failures.join("\n"));
+        for (name, report) in &reports {
+            assert_eq!(report.states, compiled[name].states, "{version}/{name}: the engines differ");
+        }
         text.push_str(&describe(version, &reports));
     }
 

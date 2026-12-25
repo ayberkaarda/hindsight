@@ -2,7 +2,7 @@
 
 A time-travel debugger for WebAssembly programs. Record a program once, then move through its execution in both directions and ask who last wrote a value.
 
-**Status: under construction.** The virtual machine runs WebAssembly 2.0 programs without SIMD, counts every instruction and can stop at any of them. A run can be recorded and replayed bit for bit, on Windows and on Linux. Searches go backwards from any moment to the instruction that wrote a value. Source lines and variables of C and Rust programs are shown and can be searched for. The interface follows.
+**Status: under construction.** The virtual machine runs WebAssembly 2.0 programs without SIMD, counts every instruction and can stop at any of them. A run can be recorded and replayed bit for bit, on Windows and on Linux. Searches go backwards from any moment to the instruction that wrote a value. Source lines and variables of C and Rust programs are shown and can be searched for. An own compiler for x86-64 makes recording and replaying about six times as fast as interpreting. The interface follows.
 
 ## Build
 
@@ -67,9 +67,11 @@ This is a debugger, not a sandbox for hostile programs in production.
 - [Decisions with alternatives](docs/adr)
 - [Small decisions](docs/DECISIONS.md)
 - [How the interpreter works](docs/internals/interpreter.md)
+- [How the compiler works](docs/internals/compiler.md)
 - [Time travel](docs/internals/time-travel.md)
 - [Source level](docs/internals/source-level.md)
 - [The recording file](docs/format/hsr.md)
+- [Benchmarks](docs/benchmarks.md)
 - [Results of the official WebAssembly test suite](docs/testsuite.md)
 - [Version report](docs/versions.md)
 

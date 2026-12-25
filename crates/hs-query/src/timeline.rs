@@ -58,7 +58,7 @@ pub struct Keep {
 
 impl Default for Keep {
     fn default() -> Self {
-        Self { stride: 1 << 27, near: 1_000_000, loading: 20_000_000, bytes: 512 << 20 }
+        Self { stride: 1 << 27, near: 1_000_000, loading: 100_000_000, bytes: 512 << 20 }
     }
 }
 

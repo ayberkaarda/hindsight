@@ -87,6 +87,11 @@ impl Memory {
         self.written.iter().map(|written| usize::from(*written)).sum()
     }
 
+    /// The bytes and the map of written pages, for compiled code.
+    pub(crate) fn parts(&mut self) -> (&mut [u8], &mut [u8]) {
+        (&mut self.bytes, &mut self.written)
+    }
+
     /// Direct access for the interpreter loop.
     #[inline(always)]
     pub(crate) fn view(&mut self) -> View<'_> {

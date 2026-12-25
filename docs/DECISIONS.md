@@ -25,3 +25,7 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-25 | `hs-symbols` uses `gimli` with an own index instead of `addr2line`. | Variables need the entries of `gimli` in any case, and `addr2line` has no memory limit for damaged files. |
 | 2026-12-25 | A value that may belong to another variable is shown with a mark, and searches refuse it. | A wrong origin costs more time than none. |
 | 2026-12-25 | The C programs are compiled in one CI job and handed to the others. | The compiler is a download of several hundred megabytes. |
+| 2026-12-25 | `memmap2` provides the memory for code, not `region`. | It has a safe interface that turns writable pages into executable ones. |
+| 2026-12-25 | Snapshots stay 50 to 400 million instructions apart, now with the compiler. | All goals for time are reached. Twice the distance saves 40 % of the file but misses two of them. |
+| 2026-12-25 | Large snapshots are cut into frames of 1,024 pages. | Frames are compressed and expanded on several threads, and older readers accept them. |
+| 2026-12-25 | `--interpret` switches the compiler off. | If two engines ever disagree, a user can find out without a debugger. |

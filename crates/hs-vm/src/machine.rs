@@ -10,7 +10,7 @@ use crate::memory::Memory;
 use crate::num::{self, Float, Slot};
 use crate::ops::with_ops;
 use crate::probe::{Probe, Step};
-use crate::store::{Code, Store, Table};
+use crate::store::{Func, Store, Table};
 
 /// Slots that one frame can address. The stack has this many slots behind its
 /// limit, so that every slot number is valid without a check.
@@ -18,8 +18,10 @@ const WINDOW: usize = 1 << 16;
 /// Return position of the outermost function.
 pub(crate) const OUTSIDE: u32 = u32::MAX;
 
-/// A called function. The first slot of the frame is `base`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// A called function. The first slot of the frame is `base`. The layout is
+/// fixed for compiled code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(C)]
 pub struct Frame {
     /// Where the caller continues
     pub return_pc: u32,
@@ -165,11 +167,11 @@ impl Machine {
     pub fn call(&mut self, func: u32, arguments: &[u64]) -> Result<(), CallError> {
         let ty = self.store.func_type(func).ok_or(CallError::NoCode(func))?;
         let arguments = self.store.admit_all(&ty.params, arguments).ok_or(CallError::Values(func))?;
-        let Code::Defined { instance, function } = self.store.funcs[func as usize].code else {
+        let Func { instance, start, .. } = self.store.funcs[func as usize];
+        if instance == Func::HOST {
             return Err(CallError::NoCode(func));
-        };
-        let module = &self.store.instances[instance as usize].module;
-        self.pc = module.functions[function as usize].code.start;
+        }
+        self.pc = start;
         self.base = 0;
         self.instance = instance;
         self.stack[..arguments.len()].copy_from_slice(&arguments);
@@ -314,29 +316,24 @@ impl Machine {
             macro_rules! call {
                 ($func:expr, $d:expr) => {{
                     let func: u32 = $func;
-                    match funcs[func as usize].code {
-                        Code::Host(id) => {
-                            break 'run Exit::Host(HostCall { id, func, instance: current });
-                        }
-                        Code::Defined { instance: callee, function } => {
-                            frames.push(Frame {
-                                return_pc: pc as u32 + 1,
-                                return_base: base as u32,
-                                return_instance: current,
-                            });
-                            tick += 1;
-                            base += usize::from($d);
-                            if callee == current {
-                                pc = module.functions[function as usize].code.start as usize;
-                                slots = window(stack, base);
-                                continue;
-                            }
-                            current = callee;
-                            pc = instances[callee as usize].module.functions[function as usize].code.start
-                                as usize;
-                            continue 'run;
-                        }
+                    let Func { instance: callee, start, .. } = funcs[func as usize];
+                    if callee == Func::HOST {
+                        break 'run Exit::Host(HostCall { id: start, func, instance: current });
                     }
+                    frames.push(Frame {
+                        return_pc: pc as u32 + 1,
+                        return_base: base as u32,
+                        return_instance: current,
+                    });
+                    tick += 1;
+                    base += usize::from($d);
+                    pc = start as usize;
+                    if callee != current {
+                        current = callee;
+                        continue 'run;
+                    }
+                    slots = window(stack, base);
+                    continue;
                 }};
             }
 

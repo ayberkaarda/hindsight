@@ -1,0 +1,43 @@
+# Benchmarks
+
+One computer: AMD Ryzen 5 7600, 32 GB, Windows 11. Measured on 2026-12-25 with a release build and no other work running. Each number is one program on one computer; read the ratios, not the milliseconds. Two runs differed by up to a third for our engine; wasmi once needed twice as long for `matrices`.
+
+## Speed of execution
+
+```sh
+just guests
+cargo run --release -p hs-diff --bin speed -- kernels
+```
+
+The programs are in `guests/rust/src/bin/kernels.rs`. All engines get the same WebAssembly file. Compile time is included for our engine only, where it is part of the run; Wasmtime compiles before the clock starts.
+
+| Program | Million instructions | wasmi, ms | Interpreter, ms | Compiled, ms | Wasmtime, ms | Compiled is faster by | Interpreter to wasmi | Compiled to Wasmtime | Cost of tracking pages |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| sieve | 1091 | 563 | 1896 | 218 | 91 | 8.7× | 3.37× | 2.4× | 10 % |
+| planets | 746 | 959 | 1662 | 232 | 50 | 7.2× | 1.73× | 4.6× | 8 % |
+| matrices | 982 | 1180 | 1798 | 216 | 63 | 8.3× | 1.52× | 3.4× | -2 % |
+| calls | 213 | 369 | 498 | 166 | 98 | 3.0× | 1.35× | 1.7× | 3 % |
+| words | 915 | 1096 | 2083 | 319 | 109 | 6.5× | 1.90× | 2.9× | 3 % |
+| sort | 1468 | 1384 | 3083 | 419 | 145 | 7.4× | 2.23× | 2.9× | 14 % |
+
+| Goal | Result |
+|---|---|
+| Compiled code at least 5 times as fast as the interpreter | Reached by five of six programs, 6.5× as the geometric mean. **Missed by `calls` with 3.0×.** |
+| Interpreter within 3 times of wasmi | Reached by five of six. **Missed by `sieve` with 3.4×.** |
+
+What this does not show:
+
+- `calls` does almost nothing but short calls. A return jumps through a table instead of using the return instruction of the processor, so the processor often predicts the target wrongly. That is the price for entering any saved state directly.
+- Wasmtime is 2 to 5 times as fast. It has an optimiser, and it does not count instructions, stop at any of them, or note written pages.
+- Tracking pages costs 14 % at most here. The differences between two runs are nearly as large, which is why one value is negative.
+- A program that mostly uses instructions without compiled code gains nothing. In a loop around overlapping copies of 16 bytes, stopping each time makes the engine three times as slow as the interpreter alone.
+
+## Recording, seeking and searching
+
+A recording of 5.08 billion instructions. The method and more distances are in [time travel](internals/time-travel.md).
+
+| Goal | Result |
+|---|---|
+| Recording takes at most 1.5 times as long as running | 1.31× |
+| Seek anywhere, 95th percentile at most 100 ms | 76 ms |
+| Last write to 8 bytes, 95th percentile at most 1 s | 687 ms |

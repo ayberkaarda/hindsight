@@ -2,14 +2,16 @@
 //!
 //! [`check`] turns random bytes into a valid module, runs every exported
 //! function in both runtimes and compares results, traps, globals and memory.
-//! The own machine runs twice, the second time in small steps, which must not
-//! make a difference either.
+//! The own machine runs with the interpreter and with compiled code, each once
+//! at a stretch and once in small steps. All four must end in the same state at
+//! the same tick.
 
 mod program;
 
 use std::sync::Arc;
 
 use arbitrary::Unstructured;
+use hs_jit::Engine;
 use hs_vm::{Exit, Extern, ExternType, Limits, LinkError, Machine, Module, Store, Trap, ValType};
 use wasm_smith::Config;
 
@@ -104,15 +106,25 @@ trait Runtime {
 fn compare(bytes: &[u8], input: &mut Unstructured<'_>) -> Result<Verdict, String> {
     let module = Module::new(bytes).map_err(|error| format!("a valid module is refused: {error}"))?;
     let module = Arc::new(module);
-    let own = Own::new(&module, u64::MAX);
-    let steps = Own::new(&module, 1 + u64::from(input.arbitrary::<u8>().unwrap_or(0)));
-    let other = Other::new(bytes, &module)?;
-    let (mut own, mut steps, mut other) = match (own?, steps?, other) {
-        (Ok(own), Ok(steps), Ok(other)) => (own, steps, other),
-        (Err(own), Err(steps), Err(other)) if own == other && own == steps => {
-            return Ok(Verdict::Agreed { calls: 0, ticks: 0 });
+    let step = 1 + u64::from(input.arbitrary::<u8>().unwrap_or(0));
+    let own = Own::new(&module, u64::MAX, Engine::interpreter())?;
+    let engine = Engine::new(&module);
+    let mut ways = Vec::new();
+    for (name, step, engine) in [
+        ("small steps", step, Engine::interpreter()),
+        ("compiled code", u64::MAX, engine.clone()),
+        ("compiled code in small steps", step, engine),
+    ] {
+        let way = Own::new(&module, step, engine)?;
+        if way.as_ref().err() != own.as_ref().err() {
+            return Err(format!("instantiation: {:?} instead of {:?} with {name}", way.err(), own.err()));
         }
-        (own, _, other) => {
+        ways.extend(way.map(|way| (name, way)));
+    }
+    let (mut own, mut other) = match (own, Other::new(bytes, &module)?) {
+        (Ok(own), Ok(other)) => (own, other),
+        (Err(own), Err(other)) if own == other => return Ok(Verdict::Agreed { calls: 0, ticks: 0 }),
+        (own, other) => {
             return Err(format!("instantiation: {:?} instead of {:?}", own.err(), other.err()));
         }
     };
@@ -124,20 +136,30 @@ fn compare(bytes: &[u8], input: &mut Unstructured<'_>) -> Result<Verdict, String
         let arguments: Vec<u64> = ty.params.iter().map(|ty| argument(*ty, input)).collect();
         let expected = other.call(name, &arguments)?;
         let result = own.call(name, &arguments)?;
-        let stepped = steps.call(name, &arguments)?;
-        let (Some(expected), Some(result), Some(stepped)) = (expected, result, stepped) else {
+        for (way, steps) in &mut ways {
+            let stepped = steps.call(name, &arguments)?;
+            let text = |what: &str| format!("{name}{arguments:x?}: {what} with {way}");
+            if stepped != result || steps.machine.tick() != own.machine.tick() {
+                return Err(text(&format!("{stepped:x?} instead of {result:x?}")));
+            }
+            if own.machine.state() != steps.machine.state() {
+                return Err(text("another state"));
+            }
+            for address in 0..own.machine.store.memories() as u32 {
+                let (one, two) = (own.machine.store.memory(address), steps.machine.store.memory(address));
+                let (Some(one), Some(two)) = (one, two) else { return Err(text("no memory")) };
+                // Moving the state writes all pages.
+                let moved = steps.step != u64::MAX;
+                if one.bytes() != two.bytes() || !(moved || one.written_pages().eq(two.written_pages())) {
+                    return Err(text("another memory"));
+                }
+            }
+        }
+        let (Some(expected), Some(result)) = (expected, result) else {
             return Ok(Verdict::Agreed { calls, ticks: own.machine.tick() });
         };
         if result != expected {
             return Err(format!("{name}{arguments:x?}: {result:x?} instead of {expected:x?}"));
-        }
-        if stepped != result || steps.machine.tick() != own.machine.tick() {
-            return Err(format!(
-                "{name}{arguments:x?}: small steps give {stepped:x?} instead of {result:x?}"
-            ));
-        }
-        if own.machine.state() != steps.machine.state() {
-            return Err(format!("{name}{arguments:x?}: small steps end in another state"));
         }
         calls += 1;
         // After a trap the instances stay usable, so their state is compared too.
@@ -151,7 +173,7 @@ fn compare(bytes: &[u8], input: &mut Unstructured<'_>) -> Result<Verdict, String
                 }
                 hs_vm::Export::Memory(_) => {
                     let expected = other.memory(name);
-                    if own.memory(name) != expected || steps.memory(name) != expected {
+                    if own.memory(name) != expected {
                         return Err(format!("memory {name} differs"));
                     }
                 }
@@ -199,6 +221,7 @@ struct Own {
     machine: Machine,
     instance: u32,
     step: u64,
+    engine: Engine,
     /// Another machine for the same module. When a run in small steps stops,
     /// the state sometimes moves there, and the run continues in it.
     spare: Machine,
@@ -206,7 +229,7 @@ struct Own {
 }
 
 impl Own {
-    fn new(module: &Arc<Module>, step: u64) -> Result<Result<Self, Trap>, String> {
+    fn new(module: &Arc<Module>, step: u64, engine: Engine) -> Result<Result<Self, Trap>, String> {
         let mut store = Store::new(LIMITS);
         let imports: Vec<_> = module
             .imports()
@@ -226,7 +249,7 @@ impl Own {
         };
         let start = store.start(instance);
         let machine = Machine::new(store);
-        let mut own = Self { spare: machine.clone(), machine, instance, step, stops: 0 };
+        let mut own = Self { spare: machine.clone(), machine, instance, step, engine, stops: 0 };
         if let Some(start) = start {
             match own.run(start, &[])? {
                 Some(Err(trap)) => return Ok(Err(trap)),
@@ -261,7 +284,7 @@ impl Own {
         self.machine.call(func, arguments).map_err(|error| error.to_string())?;
         loop {
             let limit = self.machine.tick().saturating_add(self.step).min(end);
-            match self.machine.run(limit) {
+            match self.engine.run(&mut self.machine, limit) {
                 Exit::Limit if self.machine.tick() == end => return Ok(None),
                 Exit::Limit if self.machine.tick() == limit => {
                     self.stops += 1;

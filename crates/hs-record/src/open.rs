@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hs_vm::{ENGINE_VERSION, Limits, Module, ModuleError, WASM_PAGE};
@@ -11,6 +12,7 @@ use hs_vm::{ENGINE_VERSION, Limits, Module, ModuleError, WASM_PAGE};
 use crate::chunk::{self, CHUNK_HEADER, FORMAT_VERSION, HEADER, Kind, MAGIC};
 use crate::program::{Program, StartError};
 use crate::record::LARGEST_EVENTS;
+use crate::threads::parallel;
 use crate::writer::LONGEST_CHAIN;
 use crate::{Event, Meta, Outcome, PAGE, PageRuns, SavedState, Segment};
 
@@ -115,7 +117,9 @@ impl Snapshot {
 #[derive(Debug)]
 pub(crate) struct SavedPages {
     runs: Vec<PageRuns>,
-    content: Vec<u8>,
+    /// Whole pages, but the first part has `skip` other bytes before them.
+    parts: Vec<Vec<u8>>,
+    skip: usize,
 }
 
 impl SavedPages {
@@ -125,9 +129,9 @@ impl SavedPages {
             .iter()
             .enumerate()
             .flat_map(|(memory, runs)| runs.pages().map(move |page| (memory, page)));
-        places
-            .zip(self.content.as_chunks::<PAGE>().0)
-            .map(|((memory, page), bytes)| (memory, page, &bytes[..]))
+        let skip = std::iter::once(self.skip).chain(std::iter::repeat(0));
+        let bytes = self.parts.iter().zip(skip).flat_map(|(part, skip)| part[skip..].as_chunks::<PAGE>().0);
+        places.zip(bytes).map(|((memory, page), bytes)| (memory, page, &bytes[..]))
     }
 }
 
@@ -239,6 +243,11 @@ impl Recording {
         &self.initial
     }
 
+    /// Replays without compiled code from now on. The results are the same.
+    pub fn interpret(&mut self) {
+        self.initial.interpret();
+    }
+
     /// Size of the file in bytes.
     #[must_use]
     pub fn size(&self) -> u64 {
@@ -311,10 +320,21 @@ impl Recording {
         let most_state = state_size(&self.initial, self.meta.limits);
         let most_runs = 100 + sizes.clone().map(|size| u64::from(size) * 5 + 20).sum::<u64>();
         let limit = 16 + most_state + most_runs + pages_size(segment);
-        let mut content = chunk::expand(&self.load(self.entry(index)?.snapshot)?, limit)?;
+        let place = self.entry(index)?.snapshot;
+        let content = self.read_chunk(place)?;
+        let cuts = chunk::cut(&content)?;
+        let total = AtomicU64::new(0);
+        // The first piece of work is the checksum.
+        let parts = parallel(cuts.len() + 1, |number| match number.checked_sub(1) {
+            None => check(place, &content).map(|()| Vec::new()),
+            Some(number) => chunk::expand_part(cuts[number], &total, limit),
+        });
+        let mut parts = parts.into_iter().collect::<Result<Vec<_>, _>>()?;
+        parts.remove(0);
+        let head = parts.first().map_or(&[][..], Vec::as_slice);
 
         let damaged = || invalid(DAMAGED);
-        let (lengths, rest) = content.as_chunks::<8>().0.split_first_chunk::<2>().ok_or_else(damaged)?;
+        let (lengths, rest) = head.as_chunks::<8>().0.split_first_chunk::<2>().ok_or_else(damaged)?;
         let _ = rest;
         let [state, runs] = lengths.map(u64::from_le_bytes);
         if state > most_state || runs > most_runs {
@@ -322,18 +342,20 @@ impl Recording {
         }
         let (state, runs) = (16..16 + state as usize, 16 + state as usize..16 + (state + runs) as usize);
         let first = runs.end;
-        let runs = content.get(runs).ok_or_else(damaged)?;
+        let runs = head.get(runs).ok_or_else(damaged)?;
         let runs: Vec<PageRuns> = postcard::from_bytes(runs).map_err(|_| damaged())?;
         let fits = runs.len() == segment.memory_pages.len()
             && sizes.zip(&runs).all(|(size, runs)| runs.is_valid(size))
             && runs.iter().map(|runs| runs.len() as u64 * PAGE as u64).sum::<u64>()
-                == (content.len() - first) as u64;
+                == parts.iter().map(|part| part.len() as u64).sum::<u64>() - first as u64
+            // Each frame has whole pages.
+            && (head.len() - first).is_multiple_of(PAGE)
+            && parts.iter().skip(1).all(|part| part.len().is_multiple_of(PAGE));
         if !fits {
             return Err(invalid("a snapshot does not fit its segment"));
         }
-        let state = content[state].to_vec();
-        content.drain(..first);
-        Ok((state, SavedPages { runs, content }))
+        let state = head[state].to_vec();
+        Ok((state, SavedPages { runs, parts, skip: first }))
     }
 
     fn entry(&self, index: usize) -> io::Result<&Entry> {
@@ -347,16 +369,27 @@ impl Recording {
     }
 
     fn load(&self, place: Place) -> io::Result<Vec<u8>> {
+        let content = self.read_chunk(place)?;
+        check(place, &content)?;
+        Ok(content)
+    }
+
+    fn read_chunk(&self, place: Place) -> io::Result<Vec<u8>> {
         let mut content = vec![0; place.length as usize];
         {
             let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
             file.seek(SeekFrom::Start(place.offset + CHUNK_HEADER))?;
             file.read_exact(&mut content)?;
         }
-        if !is_intact(place, chunk::checksum(place.kind.tag(), &content)) {
-            return Err(invalid("the file has changed since it was opened"));
-        }
         Ok(content)
+    }
+}
+
+fn check(place: Place, content: &[u8]) -> io::Result<()> {
+    if is_intact(place, chunk::checksum(place.kind.tag(), &[content])) {
+        Ok(())
+    } else {
+        Err(invalid("the file has changed since it was opened"))
     }
 }
 

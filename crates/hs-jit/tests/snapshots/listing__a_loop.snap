@@ -1,0 +1,68 @@
+---
+source: crates/hs-jit/tests/listing.rs
+expression: "listing(\"(func $sum (param $n i32) (result i32) (local $sum i32)\n           (loop $next\n             (local.set $sum (i32.add (local.get $sum) (local.get $n)))\n             (br_if $next (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))\n           (local.get $sum))\")"
+---
+0 0x0028  enter params=1 slots=4
+         0  sub rbp, 1
+         4  jb 0x0000000000000098
+         a  lea rax, [rbx+0x20]
+         e  cmp rax, [r15+0x10]
+        12  ja 0x00000000000000AD
+        18  cmp r11, [r15+0x20]
+        1c  ja 0x00000000000000AD
+        22  xorps xmm0, xmm0
+        25  movups [rbx+8], xmm0
+        29  movq [rbx+0x18], xmm0
+1 0x002e  s1 = i32.add s1, s0
+        2e  sub rbp, 3
+        32  jb 0x00000000000000C2
+        38  mov rsi, [rbx+8]
+        3c  mov rdi, [rbx]
+        3f  mov r8d, esi
+        42  add r8d, edi
+        45  mov [rbx+8], r8
+2 0x0035  s0 = i32.sub s0, 1
+        49  mov r9d, edi
+        4c  sub r9d, 1
+        50  mov [rbx], r9
+3 0x0038  br 1 if s0
+        53  test r9d, r9d
+        56  jne short 0x000000000000002E
+4 0x003d  return s1
+        58  sub rbp, 1
+        5c  jb short 0x00000000000000D7
+        5e  mov edx, [r11-0xC]
+        62  cmp rdx, [r15+0x80]
+        69  jae 0x00000000000000EC
+        6f  mov eax, [r11-4]
+        73  cmp eax, [r15+0x98]
+        7a  jne short 0x00000000000000EC
+        7c  mov r10, r8
+        7f  mov [rbx], r10
+        82  mov eax, [r11-8]
+        86  mov rcx, [r15]
+        89  lea rbx, [rcx+rax*8]
+        8d  sub r11, 0xC
+        91  mov rax, [r15+0x78]
+        95  jmp qword ptr [rax+rdx*8]
+stops
+        98  add rbp, 1
+        9c  mov edx, 0
+        a1  mov eax, 1
+        a6  jmp qword ptr [r15+0x88]
+        ad  add rbp, 1
+        b1  mov edx, 0
+        b6  mov eax, 0
+        bb  jmp qword ptr [r15+0x88]
+        c2  add rbp, 3
+        c6  mov edx, 1
+        cb  mov eax, 1
+        d0  jmp qword ptr [r15+0x88]
+        d7  add rbp, 1
+        db  mov edx, 4
+        e0  mov eax, 1
+        e5  jmp qword ptr [r15+0x88]
+        ec  add rbp, 1
+        f0  mov edx, 4
+        f5  mov eax, 0
+        fa  jmp qword ptr [r15+0x88]

@@ -12,7 +12,7 @@ use crate::machine::{Exit, Frame, Machine, OUTSIDE};
 
 /// Everything that decides how a program continues, except the bytes in its
 /// memories and what the module file already says.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct State {
     /// Number of executed instructions
     pub tick: u64,
