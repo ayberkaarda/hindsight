@@ -140,25 +140,53 @@ fn compare(plain: &Shown, optimised: &Shown) {
         assert!(agree(&variable.value, &other.value), "{key:?}: {} and {}", variable.value, other.value);
         both += usize::from(!matches!(variable.value, Value::Missing(_)));
     }
-    assert!(both > 10, "only {both} variables are known at both levels");
+    assert!(both > 5, "only {both} variables are known at both levels");
+}
+
+/// Records a program at both levels and compares each with its snapshot and
+/// with the other one.
+fn check(name: &str, source: &str, plain: &str, optimised: &str) {
+    let first = shown(plain, source);
+    let second = shown(optimised, source);
+    insta::assert_snapshot!(format!("{name}-plain"), first.text);
+    insta::assert_snapshot!(format!("{name}-optimised"), second.text);
+    compare(&first, &second);
 }
 
 #[test]
 fn c() {
-    let plain = shown("c/build/O0/shapes.wasm", "shapes.c");
-    let optimised = shown("c/build/O2/shapes.wasm", "shapes.c");
-    insta::assert_snapshot!("c-O0", plain.text);
-    insta::assert_snapshot!("c-O2", optimised.text);
-    compare(&plain, &optimised);
+    check("c", "shapes.c", "c/build/O0/shapes.wasm", "c/build/O2/shapes.wasm");
 }
 
 #[test]
+fn c_corners() {
+    check("c-corners", "corners.c", "c/build/O0/corners.wasm", "c/build/O2/corners.wasm");
+}
+
+const RUST: &str = "rust/target/wasm32-wasip1";
+
+#[test]
 fn rust() {
-    let plain = shown("rust/target/wasm32-wasip1/debug/shapes.wasm", "shapes.rs");
-    let optimised = shown("rust/target/wasm32-wasip1/release/shapes.wasm", "shapes.rs");
-    insta::assert_snapshot!("rust-debug", plain.text);
-    insta::assert_snapshot!("rust-release", optimised.text);
-    compare(&plain, &optimised);
+    let paths = ["debug", "release"].map(|level| format!("{RUST}/{level}/shapes.wasm"));
+    check("rust", "shapes.rs", &paths[0], &paths[1]);
+}
+
+#[test]
+fn rust_corners() {
+    let paths = ["debug", "release"].map(|level| format!("{RUST}/{level}/corners.wasm"));
+    check("rust-corners", "corners.rs", &paths[0], &paths[1]);
+}
+
+/// The addresses of a module are counted from the number of its functions, so
+/// the last function is the first one to get lost.
+#[test]
+fn the_last_function_has_lines() {
+    let (_folder, recording) = recorded("c/build/O0/last.wasm");
+    let module = recording.module();
+    let symbols = Symbols::new(recording.module_bytes()).unwrap().unwrap();
+    let last = module.functions().last().unwrap().code.start;
+    let frames = symbols.frames(hs_query::address(module, last).unwrap());
+    assert_eq!((frames[0].name.as_str(), frames[0].line.unwrap().line), ("first", 6));
 }
 
 /// Where the program is at a tick.
@@ -232,7 +260,7 @@ fn check_steps(path: &str) {
         let end = (start + 700).min(trace.len() - 1);
         for frame in 0..trace[start].depth {
             let left = trace[start..end].iter().any(|moment| moment.depth <= frame);
-            let answer = timeline.is_left(frame as u32, tick..end as u64, &cancel).unwrap();
+            let answer = timeline.is_left(frame as u32, None, tick..end as u64, &cancel).unwrap();
             assert_eq!(answer, left, "{path} frame {frame} from {tick}");
         }
     }

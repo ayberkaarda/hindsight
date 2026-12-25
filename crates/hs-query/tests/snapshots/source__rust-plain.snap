@@ -1,6 +1,6 @@
 ---
 source: crates/hs-query/tests/source.rs
-expression: plain.text
+expression: first.text
 ---
 stop 1
   shapes::checkpoint shapes.rs:33

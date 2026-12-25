@@ -1,6 +1,6 @@
 ---
 source: crates/hs-query/tests/source.rs
-expression: plain.text
+expression: first.text
 ---
 stop 1
   checkpoint shapes.c:35
@@ -18,7 +18,7 @@ stop 1
     parent: struct drawing = {title: "street", author: @ -> "nobody", corners: [{x: 0, y: 0}, {x: 0, y: 0}], color: BLUE, word: {whole: 0, bytes: [0, 0, 0, 0]}, visible: 0, layer: 0, shift: 0, parent: @, measure: @}
     drawing: struct drawing = {title: "house", author: @ -> "someone", corners: [{x: -3, y: 9}, {x: 5, y: 1}], color: GREEN, word: {whole: 16909060, bytes: [4, 3, 2, 1]}, visible: 1, layer: 19, shift: -2, parent: @ -> {title: "street", author: @ -> "nobody", corners: [{x: 0, y: 0}, {x: 0, y: 0}], color: BLUE, word: {whole: 0, bytes: [0, 0, 0, 0]}, visible: 0, layer: 0, shift: 0, parent: @, measure: @}, measure: @}
     small: signed char = -5
-    sum: long long = 0 (declared on this line, it may have no value yet)
+    sum: long long = 0 (it may have no value yet)
 stop 2
   checkpoint shapes.c:35
     parameter number: int = <the function has not stored it yet>
@@ -28,7 +28,7 @@ stop 2
   measure shapes.c:56
     parameter drawing: struct drawing * = @ -> {title: "house", author: @ -> "someone", corners: [{x: -3, y: 9}, {x: 5, y: 1}], color: GREEN, word: {whole: 16909060, bytes: [4, 3, 2, 1]}, visible: 1, layer: 19, shift: -2, parent: @ -> {title: "street", author: @ -> "nobody", corners: [{x: 0, y: 0}, {x: 0, y: 0}], color: BLUE, word: {whole: 0, bytes: [0, 0, 0, 0]}, visible: 0, layer: 0, shift: 0, parent: @, measure: @}, measure: @}
     width: double = 8.0
-    letters: int = 1056964608 (declared on this line, it may have no value yet)
+    letters: int = 1056964608 (it may have no value yet)
   main shapes.c:81
     parent: struct drawing = {title: "street", author: @ -> "nobody", corners: [{x: 0, y: 0}, {x: 0, y: 0}], color: BLUE, word: {whole: 0, bytes: [0, 0, 0, 0]}, visible: 0, layer: 0, shift: 0, parent: @, measure: @}
     drawing: struct drawing = {title: "house", author: @ -> "someone", corners: [{x: -3, y: 9}, {x: 5, y: 1}], color: GREEN, word: {whole: 16909060, bytes: [4, 3, 2, 1]}, visible: 1, layer: 19, shift: -2, parent: @ -> {title: "street", author: @ -> "nobody", corners: [{x: 0, y: 0}, {x: 0, y: 0}], color: BLUE, word: {whole: 0, bytes: [0, 0, 0, 0]}, visible: 0, layer: 0, shift: 0, parent: @, measure: @}, measure: @}

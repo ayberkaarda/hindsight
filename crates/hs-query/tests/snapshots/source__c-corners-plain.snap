@@ -1,0 +1,149 @@
+---
+source: crates/hs-query/tests/source.rs
+expression: first.text
+---
+stop 1
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  numbers corners.c:39
+    table: int[3][4] = [[0, 10, 20, 30], [40, 50, 60, 70], [80, 90, 100, 110]] (it may have no value yet)
+    bits: struct bits = {first: 5, second: -3, sign: MINUS, wide: 78187493520}
+    fixed: enum fixed = -7 (no name)
+    byte: unsigned char = 200
+    letters: char[3] = "abc"
+  main corners.c:103
+    sum: int = 0 (it may have no value yet)
+    large: struct large = <not declared yet>
+stop 2
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  twice corners.c:4
+    parameter value: int = 3
+    result: int = 6
+  order corners.c:48
+    parameter count: int = 3
+    value: int = 11
+    sum: int = 90 (it may have no value yet)
+  main corners.c:103
+    sum: int = 0 (it may have no value yet)
+    large: struct large = <not declared yet>
+stop 3
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  order corners.c:50
+    parameter count: int = 3
+    value: int = 11
+    sum: int = 6
+    value: int = <not declared yet>
+  main corners.c:103
+    sum: int = 0 (it may have no value yet)
+    large: struct large = <not declared yet>
+stop 4
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  order corners.c:52
+    parameter count: int = 3
+    value: int = 11 (hidden)
+    sum: int = 6
+    value: int = 4
+  main corners.c:103
+    sum: int = 0 (it may have no value yet)
+    large: struct large = <not declared yet>
+stop 5
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  turns corners.c:61
+    parameter count: int = 5
+    first: int = 15
+    second: int = <not declared yet>
+    third: int = <not declared yet>
+  main corners.c:103
+    sum: int = 0 (it may have no value yet)
+    large: struct large = <not declared yet>
+stop 6
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  turns corners.c:63
+    parameter count: int = 5
+    first: int = 15
+    second: int = 102
+    third: int = <not declared yet>
+  main corners.c:103
+    sum: int = 0 (it may have no value yet)
+    large: struct large = <not declared yet>
+stop 7
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  turns corners.c:65
+    parameter count: int = 5
+    first: int = 15
+    second: int = 102
+    third: int = 714
+  main corners.c:103
+    sum: int = 0 (it may have no value yet)
+    large: struct large = <not declared yet>
+stop 8
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  blocks corners.c:82
+    parameter count: int = 1
+    sum: int = 2
+    two: int[4] = [0, 10, 20, 8] (it may have no value yet)
+  main corners.c:103
+    sum: int = 0 (it may have no value yet)
+    large: struct large = <not declared yet>
+stop 9
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  blocks corners.c:84
+    parameter count: int = 1
+    sum: int = 2
+    two: int[4] = [1001, 1002, 1003, 1004]
+  main corners.c:103
+    sum: int = 0 (it may have no value yet)
+    large: struct large = <not declared yet>
+stop 10
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  copied corners.c:91
+    parameter large: struct large = {values: [1, 2, 3, 4, 5, 6, 7, 8]}
+    parameter index: int = 2
+  main corners.c:105
+    sum: int = 878083992
+    large: struct large = {values: [1, 2, 3, 4, 5, 6, 7, 8]}
+stop 11
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  again corners.c:98
+    parameter depth: int = 0
+    below: int = 0
+  again corners.c:97
+    parameter depth: int = 1
+    below: int = 0
+  again corners.c:97
+    parameter depth: int = 2
+    below: int = 0
+  main corners.c:105
+    sum: int = 878083992
+    large: struct large = {values: [1, 2, 3, 4, 5, 6, 7, 8]}
+stop 12
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  again corners.c:98
+    parameter depth: int = 1
+    below: int = 0
+  again corners.c:97
+    parameter depth: int = 2
+    below: int = 0
+  main corners.c:105
+    sum: int = 878083992
+    large: struct large = {values: [1, 2, 3, 4, 5, 6, 7, 8]}
+stop 13
+  checkpoint corners.c:9
+    parameter number: int = <the function has not stored it yet>
+  again corners.c:98
+    parameter depth: int = 2
+    below: int = 1
+  main corners.c:105
+    sum: int = 878083992
+    large: struct large = {values: [1, 2, 3, 4, 5, 6, 7, 8]}

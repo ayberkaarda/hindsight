@@ -1,0 +1,149 @@
+---
+source: crates/hs-query/tests/source.rs
+expression: second.text
+---
+stop 1
+  checkpoint corners.c:9
+    parameter number: int = 1
+  numbers corners.c:39
+    table: int[3][4] = [[0, 10, 20, 30], [40, 50, 60, 70], [80, 90, 100, 110]]
+    bits: struct bits = {first: 5, second: -3, sign: MINUS, wide: 78187493520}
+    fixed: enum fixed = -7 (no name) (the compiler kept only this constant)
+    byte: unsigned char = 200 (the compiler kept only this constant)
+    letters: char[3] = <optimised out>
+  main corners.c:103
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 2
+  checkpoint corners.c:9
+    parameter number: int = 8
+  twice corners.c:4
+    parameter value: int = 3 (the compiler kept only this constant)
+    result: int = 6 (the compiler kept only this constant)
+  order corners.c:48
+    parameter count: int = 3 (the compiler kept only this constant)
+    value: int = 11 (the compiler kept only this constant)
+    sum: int = <optimised out>
+  main corners.c:103
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 3
+  checkpoint corners.c:9
+    parameter number: int = 2
+  order corners.c:50
+    parameter count: int = 3 (the compiler kept only this constant)
+    value: int = 11 (hidden) (the compiler kept only this constant)
+    sum: int = 6
+    value: int = <optimised out>
+  main corners.c:103
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 4
+  checkpoint corners.c:9
+    parameter number: int = 3
+  order corners.c:52
+    parameter count: int = 3 (the compiler kept only this constant)
+    value: int = 11 (hidden) (the compiler kept only this constant)
+    sum: int = 6
+    value: int = <optimised out>
+  main corners.c:103
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 5
+  checkpoint corners.c:9
+    parameter number: int = 15
+  turns corners.c:61
+    parameter count: int = 5 (the compiler kept only this constant)
+    first: int = 15
+    second: int = <optimised out>
+    third: int = <optimised out>
+  main corners.c:103
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 6
+  checkpoint corners.c:9
+    parameter number: int = 102
+  turns corners.c:63
+    parameter count: int = 5 (the compiler kept only this constant)
+    first: int = 102 (its place may hold something else by now)
+    second: int = 102
+    third: int = <optimised out>
+  main corners.c:103
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 7
+  checkpoint corners.c:9
+    parameter number: int = 714
+  turns corners.c:65
+    parameter count: int = 5 (the compiler kept only this constant)
+    first: int = 714 (its place may hold something else by now)
+    second: int = 714 (its place may hold something else by now)
+    third: int = 714
+  main corners.c:103
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 8
+  checkpoint corners.c:9
+    parameter number: int = 4
+  blocks corners.c:82
+    parameter count: int = 1 (the compiler kept only this constant)
+    sum: int = 2
+    two: int[4] = [1, 2, 3, 4] (it may have no value yet)
+  main corners.c:103
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 9
+  checkpoint corners.c:9
+    parameter number: int = 5
+  blocks corners.c:84
+    parameter count: int = 1 (the compiler kept only this constant)
+    sum: int = 2
+    two: int[4] = [1001, 1002, 1003, 1004]
+  main corners.c:103
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 10
+  checkpoint corners.c:9
+    parameter number: int = 6
+  copied corners.c:91
+    parameter large: struct large = <optimised out>
+    parameter index: int = 2 (the compiler kept only this constant)
+  main corners.c:105
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 11
+  checkpoint corners.c:9
+    parameter number: int = 7
+  again corners.c:98
+    parameter depth: int = 0
+    below: int = <optimised out>
+  again corners.c:97
+    parameter depth: int = 1
+    below: int = 0
+  again corners.c:97
+    parameter depth: int = 2
+    below: int = 0
+  main corners.c:105
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 12
+  checkpoint corners.c:9
+    parameter number: int = 7
+  again corners.c:98
+    parameter depth: int = 1
+    below: int = <optimised out>
+  again corners.c:97
+    parameter depth: int = 2
+    below: int = 0
+  main corners.c:105
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
+stop 13
+  checkpoint corners.c:9
+    parameter number: int = 7
+  again corners.c:98
+    parameter depth: int = 2
+    below: int = <optimised out>
+  main corners.c:105
+    sum: int = <optimised out>
+    large: struct large = <optimised out>
