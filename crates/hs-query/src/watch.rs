@@ -61,6 +61,9 @@ impl Watch {
 
     /// Whether the index shows that nothing can be found in a segment.
     pub(crate) fn misses(&self, segment: &Segment) -> bool {
+        if segment.start == segment.end {
+            return true;
+        }
         match self {
             Self::Memory { memory, start, length } => {
                 let Some(last) = length.checked_sub(1) else { return true };

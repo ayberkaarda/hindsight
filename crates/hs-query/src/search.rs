@@ -20,9 +20,9 @@ use crate::{Cancel, QueryError, Timeline, Watch};
 pub struct Answer {
     /// The tick of the instruction, or nothing if there is none
     pub tick: Option<u64>,
-    /// Number of segments that were replayed
+    /// Number of segments up to the answer that were replayed
     pub scanned: usize,
-    /// Number of segments that were skipped with the help of the index
+    /// Number of segments up to the answer that were skipped with the help of the index
     pub skipped: usize,
 }
 
@@ -81,36 +81,36 @@ fn check_range(recording: &Recording, tick: u64) -> Result<(), QueryError> {
 fn search(
     recording: &Recording,
     watch: &Watch,
-    order: impl Iterator<Item = usize> + Send,
+    order: impl ExactSizeIterator<Item = usize> + Send,
     direction: Direction,
     range: (u64, u64),
     cancel: &Cancel,
 ) -> Result<Answer, QueryError> {
     cancel.check()?;
+    let count = order.len();
     let mut answer = Answer { tick: None, scanned: 0, skipped: 0 };
     if watch.is_impossible(recording.module()) {
-        answer.skipped = order.count();
+        answer.skipped = count;
         return Ok(answer);
     }
     // Each thread takes the next segment. A result ends all work on segments
     // that are further away.
-    let queue = Mutex::new((order.enumerate(), &mut answer));
+    let queue = Mutex::new((order.enumerate(), Vec::new()));
     let nearest = AtomicUsize::new(usize::MAX);
     let work = || {
         let mut results = Vec::new();
         loop {
             let (position, index) = {
                 let mut queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
-                let (order, answer) = &mut *queue;
+                let (order, skipped) = &mut *queue;
                 let Some((position, index)) = order.next() else { return results };
                 if nearest.load(Ordering::Relaxed) < position {
                     return results;
                 }
                 if recording.segment(index).is_some_and(|segment| watch.misses(segment)) {
-                    answer.skipped += 1;
+                    skipped.push(position);
                     continue;
                 }
-                answer.scanned += 1;
                 (position, index)
             };
             let stop = || nearest.load(Ordering::Relaxed) < position;
@@ -130,7 +130,18 @@ fn search(
             .flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
             .collect()
     });
-    if let Some((_, found)) = results.into_iter().min_by_key(|(position, _)| *position)
+    // Threads may have looked at segments behind the answer. They do not
+    // count, so that the numbers are the same every time.
+    let nearest = results.into_iter().min_by_key(|(position, _)| *position);
+    let (order, skipped) = queue.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let last = match &nearest {
+        Some((position, _)) => *position + 1,
+        None => count,
+    };
+    drop(order);
+    answer.skipped = skipped.iter().filter(|position| **position < last).count();
+    answer.scanned = last - answer.skipped;
+    if let Some((_, found)) = nearest
         && let Found::At(tick) = found?
     {
         answer.tick = Some(tick);
@@ -156,6 +167,7 @@ fn scan(
     cancel: &Cancel,
     stop: impl Fn() -> bool,
 ) -> Result<Found, QueryError> {
+    cancel.check()?;
     let mut replay = Replay::new(recording);
     if let Some(before) = index.checked_sub(1) {
         replay.restore(before)?;

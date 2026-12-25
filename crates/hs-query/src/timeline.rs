@@ -41,19 +41,32 @@ impl Cancel {
 
 /// Ticks between two looks at [`Cancel`].
 pub(crate) const SLICE: u64 = 16_000_000;
-/// A state is kept at every multiple of this number on the way to a target.
-const STRIDE: u64 = 1 << 27;
-/// A state is kept so many ticks before the target, for steps backwards.
-const NEAR: u64 = 1_000_000;
-/// Loading a snapshot takes about as long as executing so many ticks.
-const LOADING: u64 = 20_000_000;
-/// Most bytes of all kept states together.
-const BUDGET: usize = 512 << 20;
+
+/// Which states a [`Timeline`] keeps in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keep {
+    /// A state is kept at every multiple of this number of ticks on the way to
+    /// a target.
+    pub stride: u64,
+    /// A state is kept so many ticks before the target, for steps backwards.
+    pub near: u64,
+    /// Loading a snapshot takes about as long as executing so many ticks.
+    pub loading: u64,
+    /// Most bytes of all kept states together
+    pub bytes: usize,
+}
+
+impl Default for Keep {
+    fn default() -> Self {
+        Self { stride: 1 << 27, near: 1_000_000, loading: 20_000_000, bytes: 512 << 20 }
+    }
+}
 
 #[derive(Debug)]
 struct Kept<'r> {
     replay: Replay<'r>,
     used: u64,
+    size: usize,
 }
 
 /// A recording with a current position.
@@ -63,13 +76,21 @@ pub struct Timeline<'r> {
     current: Replay<'r>,
     kept: Vec<Kept<'r>>,
     uses: u64,
+    keep: Keep,
 }
 
 impl<'r> Timeline<'r> {
     /// Starts at tick 0.
     #[must_use]
     pub fn new(recording: &'r Recording) -> Self {
-        Self { recording, current: Replay::new(recording), kept: Vec::new(), uses: 0 }
+        Self::with_keep(recording, Keep::default())
+    }
+
+    /// Starts at tick 0 with other rules for the kept states.
+    #[must_use]
+    pub fn with_keep(recording: &'r Recording, keep: Keep) -> Self {
+        let keep = Keep { stride: keep.stride.max(1), ..keep };
+        Self { recording, current: Replay::new(recording), kept: Vec::new(), uses: 0, keep }
     }
 
     /// The recording.
@@ -104,18 +125,19 @@ impl<'r> Timeline<'r> {
         }
         let mut next = self.nearest(tick)?;
         let start = next.tick();
-        let near = tick.saturating_sub(NEAR);
+        let Keep { stride, near: distance, .. } = self.keep;
+        let near = tick.saturating_sub(distance);
         while next.tick() < tick {
             cancel.check()?;
             let now = next.tick();
-            let mark = (now / STRIDE + 1) * STRIDE;
+            let mark = (now / stride + 1).saturating_mul(stride);
             let mut stop = tick.min(now + SLICE).min(mark);
             if now < near {
                 stop = stop.min(near);
             }
             next.advance(stop)?;
-            if stop < tick && (stop == mark || (stop == near && near - start > NEAR / 2)) {
-                self.keep(&next);
+            if stop < tick && (stop == mark || (stop == near && near - start > distance / 2)) {
+                self.store(&next);
             }
         }
         self.current = next;
@@ -141,7 +163,7 @@ impl<'r> Timeline<'r> {
             }
         }
         if let Some((found, place)) = best
-            && found.saturating_add(LOADING) >= snapshot_tick
+            && found.saturating_add(self.keep.loading) >= snapshot_tick
         {
             return Ok(match place.and_then(|index| self.kept.get_mut(index)) {
                 Some(kept) => {
@@ -155,34 +177,22 @@ impl<'r> Timeline<'r> {
         let mut replay = Replay::new(self.recording);
         if let Some((index, _)) = snapshot {
             replay.restore(index)?;
-            self.keep(&replay);
+            self.store(&replay);
         }
         Ok(replay)
     }
 
-    fn keep(&mut self, replay: &Replay<'r>) {
-        if self.kept.iter().any(|kept| kept.replay.tick() == replay.tick()) {
+    fn store(&mut self, replay: &Replay<'r>) {
+        let size = replay.size();
+        if size > self.keep.bytes / 2 || self.kept.iter().any(|kept| kept.replay.tick() == replay.tick()) {
             return;
         }
-        let most = (BUDGET / size(replay)).min(64);
-        if most < 2 {
-            return;
-        }
-        // All states have about the same size, so counting them is enough.
-        while self.kept.len() >= most {
+        while self.kept.iter().map(|kept| kept.size).sum::<usize>() + size > self.keep.bytes {
             let oldest = self.kept.iter().enumerate().min_by_key(|(_, kept)| kept.used);
             let Some((index, _)) = oldest else { break };
             self.kept.swap_remove(index);
         }
         self.uses += 1;
-        self.kept.push(Kept { replay: replay.clone(), used: self.uses });
+        self.kept.push(Kept { replay: replay.clone(), used: self.uses, size });
     }
-}
-
-/// Bytes of a state, about.
-fn size(replay: &Replay<'_>) -> usize {
-    let store = &replay.program.machine.store;
-    let memories = (0..store.memories() as u32).filter_map(|address| store.memory(address));
-    let stack = store.limits().stack_slots as usize * 8;
-    (1 << 20) + stack + memories.map(|memory| memory.bytes().len()).sum::<usize>()
 }

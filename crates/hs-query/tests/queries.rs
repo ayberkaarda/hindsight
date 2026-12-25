@@ -11,9 +11,9 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs::File;
 
-use hs_query::{Cancel, QueryError, Timeline, Watch, frames};
+use hs_query::{Cancel, Keep, QueryError, Timeline, Watch, frames};
 use hs_record::{Guest, Host, Meta, Options, Recording, Replay, Reply, Spacing, record};
-use hs_vm::Limits;
+use hs_vm::{Limits, WASM_PAGE};
 
 struct Random(u64);
 
@@ -112,6 +112,7 @@ impl Program {
     fn write(seed: u64) -> String {
         let random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let head = r#"(module (import "host" "next" (func $next (param i32) (result i32)))
+            (import "host" "exit" (func $exit (param i32)))
             (type $f (func (param i32 i32) (result i32)))
             (memory 1 2) (data $data "0123456789")
             (global (mut i32) (i32.const 2)) (global (mut i64) (i64.const 4))
@@ -125,12 +126,29 @@ impl Program {
             let result = program.odd();
             let _ = writeln!(program.text, "{result})");
         }
-        program.text.push_str(
-            r#"(func (export "_start") (local i32 i32 i32 i32 i32 i32)
-            (local.set 5 (i32.const 6))
-            (loop $again
-                (local.set 1 (i32.add (call $f0 (local.get 1) (local.get 5)) (i32.const 1)))
-                (br_if $again (local.tee 5 (i32.sub (local.get 5) (i32.const 1)))))))"#,
+        // A function that calls itself, a start function that grows the memory
+        // and has locals of its own, and three ways to end.
+        let end = ["", "unreachable", "(call $exit (i32.const 3))"][seed as usize % 3];
+        let _ = writeln!(
+            program.text,
+            r#"(func $down (param i32) (result i32) (local i32)
+                (local.set 1 (i32.add (local.get 0) (i32.const 1)))
+                (if (local.get 0) (then
+                    (local.set 0 (i32.add (call $down (i32.shr_u (local.get 0) (i32.const 1))) (i32.const 1)))))
+                (i32.store offset=65000 (i32.and (local.get 1) (i32.const 0xfff)) (local.get 0))
+                (local.get 1))
+            (start $prepare)
+            (func $prepare (local i32 i32)
+                (drop (memory.grow (i32.const 1)))
+                (local.set 1 (i32.add (call $down (i32.const 200)) (i32.const 1)))
+                (memory.fill (i32.const 131000) (i32.const 7) (i32.const 72)))
+            (func (export "_start") (local i32 i32 i32 i32 i32 i32)
+                (local.set 5 (i32.const 6))
+                (loop $again
+                    (local.set 1 (i32.add (call $f0 (local.get 1) (local.get 5)) (i32.const 1)))
+                    (drop (call $down (local.get 5)))
+                    (br_if $again (local.tee 5 (i32.sub (local.get 5) (i32.const 1)))))
+                {end}))"#
         );
         program.text
     }
@@ -139,7 +157,10 @@ impl Program {
 struct Numbers(Random);
 
 impl Host for Numbers {
-    fn call(&mut self, _: u32, arguments: &[u64], guest: &mut Guest<'_>) -> Reply {
+    fn call(&mut self, import: u32, arguments: &[u64], guest: &mut Guest<'_>) -> Reply {
+        if import == 1 {
+            return Reply::Exit(arguments[0] as u32);
+        }
         // Sometimes two writes
         let address = arguments[0] as u32;
         guest.write(address, &(self.0.below(1000) as u32).to_le_bytes()).unwrap();
@@ -152,7 +173,9 @@ impl Host for Numbers {
 
 /// Records and opens a program. The file can be removed while it is open on
 /// one system only, so the folder is returned, too.
-fn recorded(text: &str) -> (tempfile::TempDir, Recording) {
+///
+/// With `cut` the last third of the file is missing.
+fn recorded(text: &str, cut: bool) -> (tempfile::TempDir, Recording) {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("test.hsr");
     let meta = Meta {
@@ -165,7 +188,12 @@ fn recorded(text: &str) -> (tempfile::TempDir, Recording) {
     let options = Options { spacing: Spacing { least: 100, most: 300, per_page: 10 }, stop: None };
     let module = wat::parse_str(text).unwrap();
     record(&module, &meta, &mut Numbers(Random(77)), File::create(&path).unwrap(), options).unwrap();
+    if cut {
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() * 2 / 3]).unwrap();
+    }
     let recording = Recording::open(&path).unwrap();
+    assert_eq!(recording.damage().is_some(), cut);
     (folder, recording)
 }
 
@@ -202,7 +230,9 @@ fn disturbed(replay: &Replay<'_>, which: usize, bytes: &[u8]) -> (Vec<usize>, Ve
         *global = value(index);
     }
     next.program.restore(&state).unwrap();
-    next.program.machine.store.memory_mut(0).unwrap().write(0, bytes).unwrap();
+    let memory = next.program.machine.store.memory_mut(0).unwrap();
+    let bytes = &bytes[..memory.bytes().len()];
+    memory.write(0, bytes).unwrap();
     next.advance(replay.tick() + 1).unwrap();
     assert_eq!(next.tick(), replay.tick() + 1);
 
@@ -216,7 +246,9 @@ fn disturbed(replay: &Replay<'_>, which: usize, bytes: &[u8]) -> (Vec<usize>, Ve
     }
     let state = next.program.state().machine;
     let globals = state.globals.iter().enumerate().map(|(index, now)| *now != value(index)).collect();
-    let same = next.program.machine.depth() == replay.program.machine.depth();
+    // After the start function, `_start` begins at the same depth.
+    let after = frames(&next.program);
+    let same = after.len() == all.len() && after.last().map(|one| one.function) == Some(last.function);
     let changed = |index| same && state.stack[last.base as usize + index] != value(index);
     (changed_bytes, globals, (0..last.locals.len()).map(changed).collect())
 }
@@ -224,8 +256,7 @@ fn disturbed(replay: &Replay<'_>, which: usize, bytes: &[u8]) -> (Vec<usize>, Ve
 fn watch_slowly(recording: &Recording) -> Seen {
     let mut seen = Seen::default();
     let mut replay = Replay::new(recording);
-    let size = replay.program.machine.store.memory(0).unwrap().bytes().len();
-    let patterns = PATTERNS.map(|pattern| (0..size).map(pattern).collect::<Vec<u8>>());
+    let patterns = PATTERNS.map(|pattern| (0..2 * WASM_PAGE).map(pattern).collect::<Vec<u8>>());
     let mut calls = vec![0];
     let mut next_call = 1;
     for tick in 0..recording.end() {
@@ -260,6 +291,9 @@ fn watch_slowly(recording: &Recording) -> Seen {
             seen.locals.extend(parameters.map(|index| (tick, *calls.last().unwrap(), index)));
         } else if after.len() < before.len() {
             calls.pop();
+        } else if after.last().unwrap().function != before.last().unwrap().function {
+            calls = vec![next_call];
+            next_call += 1;
         } else {
             // The first instruction of a function creates the other locals.
             let (old, new) = (before.last().unwrap().locals.len(), after.last().unwrap().locals.len());
@@ -282,10 +316,12 @@ fn compare(timeline: &mut Timeline<'_>, watch: &Watch, tick: u64, all: &[u64]) {
 }
 
 fn check(seed: u64) -> [usize; 3] {
-    let (_folder, recording) = recorded(&Program::write(seed));
-    assert!(recording.damage().is_none());
+    let (_folder, recording) = recorded(&Program::write(seed), seed.is_multiple_of(4));
     let seen = watch_slowly(&recording);
-    let mut timeline = Timeline::new(&recording);
+    // Keeps states every few ticks, and few of them
+    let one = Replay::new(&recording).size();
+    let keep = Keep { stride: 64, near: 20, loading: seed % 2 * 50, bytes: one * 9 };
+    let mut timeline = Timeline::with_keep(&recording, keep);
     let mut random = Random(seed + 1);
     let end = recording.end();
     for round in 0..60 {
@@ -302,7 +338,7 @@ fn check(seed: u64) -> [usize; 3] {
                 let first = seen.memory[random.below(seen.memory.len() as u64) as usize].1 as u64;
                 (first + 1).saturating_sub(length)
             }
-            _ => random.below(0xffff),
+            _ => random.below(2 * WASM_PAGE as u64),
         };
         let writes: Vec<u64> = seen
             .memory
@@ -319,7 +355,9 @@ fn check(seed: u64) -> [usize; 3] {
         compare(&mut timeline, &Watch::Global(global as u32), tick, &sets);
 
         let all_ticks = || seen.places.iter().enumerate().map(|(tick, place)| (tick as u64, *place));
-        let pcs = [seen.places[random.below(end) as usize].0, seen.places[random.below(end) as usize].0];
+        // The last state is often asked for: no instruction follows it.
+        let some = if round % 4 == 0 { end } else { random.below(end) };
+        let pcs = [seen.places[some as usize].0, seen.places[random.below(end) as usize].0];
         let mut pcs = pcs.to_vec();
         pcs.sort_unstable();
         // The function has returned at the end, so there is no position.
@@ -372,8 +410,10 @@ fn fast_queries_agree_with_the_slow_way() {
 
 #[test]
 fn seeking_does_not_depend_on_the_way() {
-    let (_folder, recording) = recorded(&Program::write(3));
-    let mut timeline = Timeline::new(&recording);
+    let (_folder, recording) = recorded(&Program::write(3), false);
+    let one = Replay::new(&recording).size();
+    let keep = Keep { stride: 64, near: 20, loading: 0, bytes: one * 9 };
+    let mut timeline = Timeline::with_keep(&recording, keep);
     let mut random = Random(5);
     let cancel = Cancel::default();
     for _ in 0..200 {
@@ -390,7 +430,7 @@ fn seeking_does_not_depend_on_the_way() {
 
 #[test]
 fn wrong_and_cancelled_questions() {
-    let (_folder, recording) = recorded(&Program::write(4));
+    let (_folder, recording) = recorded(&Program::write(4), false);
     let mut timeline = Timeline::new(&recording);
     let cancel = Cancel::default();
     let behind = recording.end() + 1;
@@ -412,4 +452,39 @@ fn wrong_and_cancelled_questions() {
     assert!(matches!(timeline.last(&watch, 90, &cancel), Err(QueryError::Cancelled)));
     assert!(matches!(timeline.seek(90, &cancel), Err(QueryError::Cancelled)));
     assert_eq!(timeline.tick(), 50);
+}
+
+#[test]
+fn counts_do_not_depend_on_the_threads() {
+    let (_folder, recording) = recorded(&Program::write(5), false);
+    let timeline = Timeline::new(&recording);
+    let watch = Watch::Memory { memory: 0, start: 131_000, length: 4 };
+    let cancel = Cancel::default();
+    let first = timeline.last(&watch, recording.end(), &cancel).unwrap();
+    assert!(first.tick.is_some() && first.skipped > 0, "{first:?}");
+    for _ in 0..100 {
+        assert_eq!(timeline.last(&watch, recording.end(), &cancel).unwrap(), first);
+        let depth = timeline.last(&Watch::Depth(1), recording.end(), &cancel).unwrap();
+        assert_eq!((depth.skipped, depth.scanned > 0), (0, true));
+    }
+}
+
+/// The functions of a state, told by a program that knows them.
+#[test]
+fn functions_and_their_locals() {
+    let text = r#"(module (memory 1)
+        (func $inner (param i32 i64) (local i32)
+            (local.set 2 (i32.const 9)) (i32.store (i32.const 0) (local.get 2)))
+        (func $outer (param i32) (local i32 i32)
+            (local.set 2 (i32.const 5))
+            (call $inner (i32.const 7) (i64.const 8)))
+        (func (export "_start") (local i32) (local.set 0 (i32.const 3)) (call $outer (i32.const 4))))"#;
+    let (_folder, recording) = recorded(text, false);
+    let mut timeline = Timeline::new(&recording);
+    let cancel = Cancel::default();
+    let watch = Watch::Memory { memory: 0, start: 0, length: 1 };
+    let store = timeline.last(&watch, recording.end(), &cancel).unwrap().tick.unwrap();
+    let all = frames(&timeline.seek(store, &cancel).unwrap().program);
+    let all: Vec<_> = all.iter().map(|one| (one.function, one.parameters, one.locals.clone())).collect();
+    assert_eq!(all, [(2, 0, vec![3]), (1, 1, vec![4, 0, 5]), (0, 2, vec![7, 8, 9])]);
 }

@@ -10,6 +10,6 @@ mod view;
 mod watch;
 
 pub use search::Answer;
-pub use timeline::{Cancel, QueryError, Timeline};
+pub use timeline::{Cancel, Keep, QueryError, Timeline};
 pub use view::{Position, frames};
 pub use watch::Watch;
