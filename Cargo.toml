@@ -15,6 +15,7 @@ hs-jit = { path = "crates/hs-jit" }
 hs-query = { path = "crates/hs-query" }
 hs-record = { path = "crates/hs-record" }
 hs-server = { path = "crates/hs-server" }
+hs-session = { path = "crates/hs-session" }
 hs-symbols = { path = "crates/hs-symbols" }
 hs-wasi = { path = "crates/hs-wasi" }
 hs-vm = { path = "crates/hs-vm" }

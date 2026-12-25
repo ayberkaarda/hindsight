@@ -1,0 +1,28 @@
+[package]
+name = "hs-session"
+description = "A recording as a debugger shows it: calls, variables, steps and questions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-jit.workspace = true
+hs-query.workspace = true
+hs-record.workspace = true
+hs-symbols.workspace = true
+hs-vm.workspace = true
+hs-wasi.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ts-rs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wat.workspace = true
+
+[lints]
+workspace = true

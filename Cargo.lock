@@ -795,6 +795,7 @@ dependencies = [
  "hs-query",
  "hs-record",
  "hs-server",
+ "hs-session",
  "hs-symbols",
  "hs-vm",
  "hs-wasi",
@@ -873,6 +874,24 @@ dependencies = [
  "tower-http",
  "tracing",
  "ts-rs",
+]
+
+[[package]]
+name = "hs-session"
+version = "0.1.0"
+dependencies = [
+ "hs-jit",
+ "hs-query",
+ "hs-record",
+ "hs-symbols",
+ "hs-vm",
+ "hs-wasi",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "ts-rs",
+ "wat",
 ]
 
 [[package]]

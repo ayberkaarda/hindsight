@@ -88,6 +88,8 @@ enum CliError {
     Record(#[from] hs_record::RecordError),
     #[error(transparent)]
     Query(#[from] hs_query::QueryError),
+    #[error(transparent)]
+    Session(#[from] hs_session::SessionError),
     #[error("{0}")]
     Question(String),
     #[error(transparent)]
@@ -128,7 +130,7 @@ fn report(error: &CliError) {
         cause = next.source();
     }
     // Names from a hostile file can be part of an error.
-    let lines: Vec<_> = line.lines().map(replay::printable).collect();
+    let lines: Vec<_> = line.lines().map(hs_session::printable).collect();
     eprintln!("{}", lines.join("\n"));
 }
 

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use hs_record::{Recording, verify};
+use hs_session::printable;
 use hs_wasi::{Stream, Streams};
 
 use crate::CliError;
@@ -72,11 +73,6 @@ pub(crate) fn replay(options: &Replay) -> Result<(), CliError> {
         writeln!(errors, "{}.", describe(outcome)).map_err(CliError::Output)?;
     }
     Ok(())
-}
-
-/// A recording can come from anyone, and a terminal obeys control characters.
-pub(crate) fn printable(text: &str) -> String {
-    text.chars().map(|char| if char.is_control() { char::REPLACEMENT_CHARACTER } else { char }).collect()
 }
 
 pub(crate) fn info(options: &Info) -> Result<(), CliError> {

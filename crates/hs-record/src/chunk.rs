@@ -9,7 +9,7 @@ use hs_vm::ENGINE_VERSION;
 /// line ends or cleared the highest bit.
 pub(crate) const MAGIC: [u8; 8] = *b"\x89HSR\r\n\x1a\n";
 /// Version of the file format.
-pub(crate) const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 1;
 /// Length of the magic bytes and both versions.
 pub(crate) const HEADER: u64 = 16;
 /// Kind, length and checksum in front of the content of a chunk.

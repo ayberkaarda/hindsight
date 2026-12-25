@@ -212,6 +212,16 @@ impl Symbols {
         all.filter(|(_, at)| wanted(at.file)).map(|(range, _)| range).collect()
     }
 
+    /// The lines of a file at which code begins, ascending.
+    #[must_use]
+    pub fn lines_with_code(&self, file: u32) -> Vec<u32> {
+        let all = self.statements(&self.rows, |_| true).into_iter();
+        let mut lines: Vec<_> = all.filter(|(_, at)| at.file == file).map(|(_, at)| at.line).collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    }
+
     /// The nearest lines before and after a line that have code.
     #[must_use]
     pub fn near_lines(&self, file: u32, line: u32) -> [Option<u32>; 2] {
