@@ -1,0 +1,130 @@
+//! Linear memory with a map of written pages.
+
+use crate::Trap;
+use crate::module::MemoryType;
+
+/// Size of a WebAssembly page.
+pub const WASM_PAGE: usize = 1 << 16;
+/// Size of the pages in which changes are tracked and stored.
+pub const TRACKED_PAGE: usize = 1 << 12;
+const SHIFT: u32 = TRACKED_PAGE.trailing_zeros();
+
+/// The memory of a program.
+#[derive(Debug, Clone, Default)]
+pub struct Memory {
+    bytes: Vec<u8>,
+    /// One entry for each tracked page: 1 if it was written since the last
+    /// call of [`Memory::clear_written`].
+    written: Vec<u8>,
+    declared_maximum: Option<u32>,
+    limit: u32,
+}
+
+impl Memory {
+    /// A memory of the initial size. `limit` is the largest number of pages it
+    /// can reach, whatever the module declares.
+    pub(crate) fn new(ty: MemoryType, limit: u32) -> Self {
+        let size = ty.initial as usize * WASM_PAGE;
+        Self {
+            bytes: vec![0; size],
+            written: vec![0; size >> SHIFT],
+            declared_maximum: ty.maximum,
+            limit: ty.maximum.map_or(limit, |maximum| maximum.min(limit)),
+        }
+    }
+
+    /// The type that an import is compared with.
+    pub(crate) fn ty(&self) -> MemoryType {
+        MemoryType { initial: self.pages(), maximum: self.declared_maximum }
+    }
+
+    /// All bytes.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The size in pages of 64 KiB.
+    #[must_use]
+    pub fn pages(&self) -> u32 {
+        (self.bytes.len() / WASM_PAGE) as u32
+    }
+
+    /// Adds pages and returns the old size, or nothing if the limit is
+    /// exceeded.
+    pub(crate) fn grow(&mut self, pages: u32) -> Option<u32> {
+        let old = self.pages();
+        let new = old.checked_add(pages).filter(|new| *new <= self.limit)?;
+        self.bytes.resize(new as usize * WASM_PAGE, 0);
+        self.written.resize(self.bytes.len() >> SHIFT, 0);
+        Some(old)
+    }
+
+    #[inline(always)]
+    pub(crate) fn load<const N: usize>(&self, address: u64) -> Result<[u8; N], Trap> {
+        match self.bytes.get(address as usize..).and_then(<[u8]>::first_chunk) {
+            Some(bytes) => Ok(*bytes),
+            None => Err(Trap::MemoryOutOfBounds),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn store<const N: usize>(&mut self, address: u64, value: [u8; N]) -> Result<(), Trap> {
+        let start = address as usize;
+        let Some(bytes) = self.bytes.get_mut(start..).and_then(<[u8]>::first_chunk_mut) else {
+            return Err(Trap::MemoryOutOfBounds);
+        };
+        *bytes = value;
+        // An access of at most 8 bytes touches one page or two.
+        self.written[start >> SHIFT] = 1;
+        self.written[(start + N - 1) >> SHIFT] = 1;
+        Ok(())
+    }
+
+    /// The bytes from `start` on, if all of them exist.
+    pub fn slice(&self, start: u32, length: u32) -> Result<&[u8], Trap> {
+        let start = start as usize;
+        self.bytes.get(start..start + length as usize).ok_or(Trap::MemoryOutOfBounds)
+    }
+
+    /// The same as [`Self::slice`], for writing. Marks the pages as written.
+    pub(crate) fn slice_mut(&mut self, start: u32, length: u32) -> Result<&mut [u8], Trap> {
+        let (start, length) = (start as usize, length as usize);
+        let bytes = self.bytes.get_mut(start..start + length).ok_or(Trap::MemoryOutOfBounds)?;
+        if length > 0 {
+            self.written[start >> SHIFT..=(start + length - 1) >> SHIFT].fill(1);
+        }
+        Ok(bytes)
+    }
+
+    /// Writes bytes from outside the program, for example the result of a
+    /// host function.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Trap::MemoryOutOfBounds`] and writes nothing if the range
+    /// does not fit.
+    pub fn write(&mut self, start: u32, bytes: &[u8]) -> Result<(), Trap> {
+        let length = u32::try_from(bytes.len()).map_err(|_| Trap::MemoryOutOfBounds)?;
+        self.slice_mut(start, length)?.copy_from_slice(bytes);
+        Ok(())
+    }
+
+    pub(crate) fn copy_within(&mut self, to: u32, from: u32, length: u32) -> Result<(), Trap> {
+        self.slice(from, length)?;
+        self.slice_mut(to, length)?;
+        let from = from as usize;
+        self.bytes.copy_within(from..from + length as usize, to as usize);
+        Ok(())
+    }
+
+    /// The numbers of the tracked pages that were written, ascending.
+    pub fn written_pages(&self) -> impl Iterator<Item = u32> {
+        self.written.iter().enumerate().filter(|(_, written)| **written != 0).map(|(page, _)| page as u32)
+    }
+
+    /// Forgets which pages were written.
+    pub fn clear_written(&mut self) {
+        self.written.fill(0);
+    }
+}
