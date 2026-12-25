@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use clap::Args;
 use hs_query::{Cancel, Position, Scene, Timeline, Watch, address as address_of, frames, instructions};
 use hs_record::Recording;
-use hs_symbols::{Doubt, Frame, Symbols, Variable};
+use hs_symbols::{Doubt, Frame, Owner, Place, Symbols, Variable};
 use hs_vm::{Module, ValType};
 
 use crate::CliError;
@@ -265,7 +265,7 @@ pub(crate) fn find(options: &Find) -> Result<(), CliError> {
         return show(&mut timeline, Some(symbols), found.ok_or_else(none)?);
     }
     // The function whose call the place belongs to
-    let mut of_call = None;
+    let mut variable = None;
     let watch = if let Some((start, length)) = target.memory {
         Watch::Memory { memory: 0, start, length }
     } else if let Some(index) = target.global {
@@ -287,19 +287,25 @@ pub(crate) fn find(options: &Find) -> Result<(), CliError> {
             let call = calls.get(*frame as usize).ok_or_else(none)?;
             let scene = Scene::new(program, call.position);
             let address = scene.address().unwrap_or_default();
-            let variable = symbols.follow(path, address, call.frame.as_ref(), &scene);
-            let variable = variable.map_err(|error| CliError::Question(error.to_string()))?;
-            eprintln!("{}", describe(&variable));
-            if variable.doubt == Some(Doubt::Reused) {
+            let found = symbols.follow(path, address, call.frame.as_ref(), &scene);
+            let found = found.map_err(|error| CliError::Question(error.to_string()))?;
+            eprintln!("{}", describe(&found));
+            if found.doubt == Some(Doubt::Reused) {
                 return Err(CliError::Question(format!(
                     "it is not certain where {path} is at tick {tick}. Ask at a tick closer to its last use"
                 )));
             }
-            let place = variable.place.and_then(|place| scene.watch(place, call.index as u32));
+            if let (true, Some(Place::Memory { address, length })) = (found.shared, found.place) {
+                return Err(CliError::Question(format!(
+                    "{path} shares its bytes with other fields. Every write to one of them is found with \
+                     --memory {address:#x}:{length}"
+                )));
+            }
+            let place = found.place.and_then(|place| scene.watch(place, call.index as u32));
             let place = place.ok_or_else(|| {
                 CliError::Question(format!("{path} is not stored in one place at tick {tick}"))
             })?;
-            of_call = variable.of_call.then_some(call.index as u32);
+            variable = Some((path, call.index as u32, found));
             place
         } else if let Some((frame, index)) = target.local {
             let calls = calls(module, symbols.as_ref(), &positions);
@@ -328,18 +334,82 @@ pub(crate) fn find(options: &Find) -> Result<(), CliError> {
     };
     eprintln!("{} segments replayed, {} skipped", answer.scanned, answer.skipped);
     let found = answer.tick.ok_or_else(none)?;
-    // The states between the question and the write, with the one before it
-    let between = if options.after.is_some() { tick..found + 1 } else { found..tick };
-    if let Some(frame) = of_call
-        && timeline.is_left(frame, between, &cancel)?
-    {
-        let when = if options.after.is_some() { "after this tick" } else { "before this tick" };
-        return Err(CliError::Question(format!(
-            "this call of the function does not write it {when}. Another function uses the same memory at \
-             tick {found}"
-        )));
+    if let Some((path, frame, variable)) = variable {
+        belongs(
+            &mut timeline,
+            symbols.as_ref(),
+            path,
+            frame,
+            &variable,
+            (tick, found, options.after.is_some()),
+            &cancel,
+        )?;
     }
     show(&mut timeline, symbols.as_ref(), found)
+}
+
+/// Refuses a write to the place of a variable while the place belonged to
+/// something else. `after` tells the direction of the search.
+fn belongs(
+    timeline: &mut Timeline<'_>,
+    symbols: Option<&Symbols>,
+    path: &str,
+    frame: u32,
+    variable: &Variable,
+    (tick, found, after): (u64, u64, bool),
+    cancel: &Cancel,
+) -> Result<(), CliError> {
+    let valid = variable.valid.as_ref();
+    let problem = match variable.owner {
+        Owner::Program => None,
+        // The state in which the write is executed still belongs to the variable.
+        _ if after => {
+            // With optimisation the next variable can begin with this write. The
+            // place must be certain again after it.
+            let left = timeline.is_left(frame, valid, tick..found + 1, cancel)?
+                || (variable.listed
+                    && place_of(timeline, symbols, path, frame, found + 1, cancel)? != variable.place);
+            left.then(|| format!("nothing writes {path} after this tick as long as it is in this place"))
+        }
+        // The value comes from before the call.
+        Owner::Caller => None,
+        Owner::Call => {
+            // A variable with a value has it from the last write, also if that
+            // was before its block. One without a value shows the bytes of
+            // another one.
+            let valid = valid.filter(|_| variable.doubt == Some(Doubt::Unset));
+            timeline
+                .is_left(frame, valid, found + 1..tick, cancel)?
+                .then(|| format!("this call of the function does not write {path} before this tick"))
+        }
+    };
+    match problem {
+        Some(problem) => {
+            Err(CliError::Question(format!("{problem}. Something else uses the same place at tick {found}")))
+        }
+        None => Ok(()),
+    }
+}
+
+/// The place of a variable at a tick, if the function still has it for
+/// certain.
+fn place_of(
+    timeline: &mut Timeline<'_>,
+    symbols: Option<&Symbols>,
+    path: &str,
+    frame: u32,
+    tick: u64,
+    cancel: &Cancel,
+) -> Result<Option<Place>, CliError> {
+    let program = &timeline.seek(tick, cancel)?.program;
+    let positions = frames(program);
+    let calls = calls(program.module(), symbols, &positions);
+    let mut calls = calls.iter().filter(|call| call.index == frame as usize);
+    Ok(calls.find_map(|call| {
+        let scene = Scene::new(program, call.position);
+        let found = symbols?.follow(path, scene.address()?, call.frame.as_ref(), &scene);
+        found.ok().filter(|found| found.doubt != Some(Doubt::Reused))?.place
+    }))
 }
 
 /// Shows where the program is at a tick.
@@ -358,9 +428,13 @@ fn show(timeline: &mut Timeline<'_>, symbols: Option<&Symbols>, tick: u64) -> Re
 /// The first instructions of a source line.
 fn line_start(module: &Module, symbols: &Symbols, file: &str, line: u32) -> Result<Vec<u32>, CliError> {
     let wanted: Vec<_> = file.split(['/', '\\']).collect();
-    let matches = |path: &str| path.split(['/', '\\']).collect::<Vec<_>>().ends_with(&wanted);
+    let matches = |path: &str| path.split('/').collect::<Vec<_>>().ends_with(&wanted);
     let files = symbols.files().iter().enumerate().filter(|(_, path)| matches(path));
-    let files: Vec<_> = files.map(|(number, path)| (number as u32, path)).collect();
+    let mut files: Vec<_> = files.map(|(number, path)| (number as u32, path)).collect();
+    // The complete path of a file can be the end of another one.
+    if let Some(exact) = files.iter().find(|(_, path)| path.split('/').eq(wanted.iter().copied())).copied() {
+        files = vec![exact];
+    }
     let number = match files[..] {
         [(number, _)] => number,
         [] => return Err(CliError::Question(format!("no source file of the program is called {file}"))),
