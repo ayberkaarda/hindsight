@@ -40,6 +40,24 @@ impl Session {
     }
 }
 
+impl Session {
+    /// A variable or a part of it at a tick, given by its path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError`] if there is no such variable.
+    pub fn evaluate(
+        &self,
+        timeline: &mut Timeline<'_>,
+        tick: u64,
+        frame: usize,
+        path: &str,
+        cancel: &Cancel,
+    ) -> Result<VariableView, SessionError> {
+        Ok(variable(self.variable(timeline, tick, frame, path, cancel)?, frame))
+    }
+}
+
 fn variable(variable: Variable, frame: usize) -> VariableView {
     let doubt = variable.doubt.map(|doubt| match doubt {
         Doubt::Reused => DoubtView::Reused,

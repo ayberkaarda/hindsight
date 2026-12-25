@@ -66,6 +66,12 @@ fn is_plain(part: &str) -> bool {
 }
 
 impl Session {
+    /// The path of a source file on this computer, if its text can be shown.
+    #[must_use]
+    pub fn source_path(&self, file: u32) -> Option<PathBuf> {
+        self.sources.find(self.symbols()?.files().get(file as usize)?)
+    }
+
     /// The text of a source file and its lines with code.
     ///
     /// # Errors

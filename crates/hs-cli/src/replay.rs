@@ -9,7 +9,7 @@ use hs_session::printable;
 use hs_wasi::{Stream, Streams};
 
 use crate::CliError;
-use crate::record::describe;
+use hs_session::describe;
 
 #[derive(Debug, Args)]
 pub(crate) struct Replay {

@@ -1,0 +1,25 @@
+[package]
+name = "hs-dap"
+description = "Debug adapter that moves through a recording in both directions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-query.workspace = true
+hs-session.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+hs-record.workspace = true
+hs-vm.workspace = true
+hs-wasi.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -765,6 +765,7 @@ name = "hs-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "hs-dap",
  "hs-query",
  "hs-record",
  "hs-server",
@@ -778,6 +779,21 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wat",
+]
+
+[[package]]
+name = "hs-dap"
+version = "0.1.0"
+dependencies = [
+ "hs-query",
+ "hs-record",
+ "hs-session",
+ "hs-vm",
+ "hs-wasi",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

@@ -11,6 +11,7 @@ repository = "https://github.com/ayberkaarda/hindsight"
 publish = false
 
 [workspace.dependencies]
+hs-dap = { path = "crates/hs-dap" }
 hs-jit = { path = "crates/hs-jit" }
 hs-query = { path = "crates/hs-query" }
 hs-record = { path = "crates/hs-record" }

@@ -18,7 +18,7 @@ use hs_symbols::{PathError, Symbols};
 
 pub use ask::{Direction, Subject};
 pub use calls::{Call, calls};
-pub use names::printable;
+pub use names::{describe, printable};
 pub use sources::Sources;
 pub use step::{Breakpoint, Step};
 pub use view::*;

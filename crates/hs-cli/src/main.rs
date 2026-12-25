@@ -38,6 +38,9 @@ enum Command {
     Find(query::Find),
     /// Open the interface on the loopback address.
     Serve(Serve),
+    /// Let an editor debug a recording. The editor starts this command and
+    /// talks to it with the Debug Adapter Protocol
+    Dap,
 }
 
 #[derive(Debug, Args)]
@@ -59,6 +62,8 @@ enum CliError {
     Server(#[from] ServerError),
     #[error("could not start the asynchronous runtime")]
     Runtime(#[source] io::Error),
+    #[error("the connection to the editor broke")]
+    Editor(#[source] io::Error),
     #[error("could not write to the terminal")]
     Output(#[source] io::Error),
     #[error("could not read {path}")]
@@ -118,6 +123,9 @@ fn main() -> ExitCode {
         Command::Memory(options) => query::memory(&options),
         Command::Find(options) => query::find(&options),
         Command::Serve(options) => serve(options),
+        Command::Dap => {
+            hs_dap::run(io::BufReader::new(io::stdin()), io::stdout().lock()).map_err(CliError::Editor)
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
