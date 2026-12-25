@@ -1,0 +1,31 @@
+@import "tailwindcss";
+@import "@fontsource-variable/chivo";
+@import "@fontsource-variable/chivo-mono";
+
+@theme {
+  --color-*: initial;
+  --color-ground: #221f1e;
+  --color-raised: #2b2726;
+  --color-hover: #38322f;
+  --color-rule: #4a4341;
+  --color-edge: #857a72;
+  --color-quiet: #b9afa4;
+  --color-ink: #f1ebe1;
+  --color-now: #9fcbe8;
+  --color-bad: #ff9b80;
+  --font-sans: "Chivo Variable", "Segoe UI", sans-serif;
+  --font-mono: "Chivo Mono Variable", Consolas, monospace;
+}
+
+@layer base {
+  body {
+    background: var(--color-ground);
+    color: var(--color-ink);
+    font-size: 14px;
+    line-height: 20px;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-now);
+    outline-offset: 2px;
+  }
+}

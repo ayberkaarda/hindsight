@@ -1,0 +1,23 @@
+# Version report
+
+Checked on 2026-12-25. The complete Rust set, including the packages of later phases, was resolved together with Rust 1.100.1 without a conflict. The interface packages are locked in `ui/pnpm-lock.yaml`.
+
+| Tool | Version | Use |
+|---|---|---|
+| Rust | 1.100.1 | installed through `rust-toolchain.toml` |
+| Node.js | 26.15.1 | build time only |
+| pnpm | 12.30.1 | build time only |
+| just | 1.60.0 | command runner |
+| cargo-deny | 0.22.3 | licences and advisories |
+| Trivy, gitleaks | 0.77.0, 8.30.1 | CI only |
+
+`wasmi` 2.0.6 brings `wasmparser` 0.228.0 next to our 0.264.0. It is a development dependency only; `just shipped` checks this.
+
+## Companions that were added
+
+| Package | Version | Needed by |
+|---|---|---|
+| tower | 0.5 | tests of the server without a network port |
+| @eslint/js | 10.0.1 | eslint |
+| @types/node, @types/react, @types/react-dom | see `ui/package.json` | type checking |
+| @fontsource-variable/chivo, chivo-mono | 5.3.1 | the approved design |

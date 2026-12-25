@@ -1,0 +1,15 @@
+{
+  "app.name": "Hindsight",
+  "language.label": "Dil",
+  "loading": "Kayıt yükleniyor",
+  "empty.title": "Açık bir kayıt yok",
+  "empty.body": "Hindsight aynı anda tek kayıt gösterir. Burada görmek için sunucuyu bir kayıtla başlatın. Bir kaydı açmak onu hiçbir zaman değiştirmez.",
+  "failure.title": "Kayıt gösterilemiyor",
+  "error.foreignHost": "Bu adres bu sunucuya ait değil. Komutun yazdığı adresi açın.",
+  "error.foreignOrigin": "Bu isteği başka bir site gönderdiği için reddedildi.",
+  "error.badToken": "Erişim anahtarı eksik veya yanlış. Komutun yazdığı adresi, # işaretinden sonraki bölümle birlikte açın.",
+  "error.unknownEndpoint": "Sunucu bu isteği tanımıyor. Sayfa ile sunucu farklı sürümlerden olabilir.",
+  "error.noRecording": "Sunucu kayıt verilmeden başlatıldı.",
+  "error.unreachable": "Sunucu yanıt vermiyor. Komutun hâlâ çalıştığını denetleyip sayfayı yenileyin.",
+  "error.unreadable": "Sunucudan bu sayfanın anlamadığı bir yanıt geldi. Sayfa ile sunucu farklı sürümlerden olabilir."
+}

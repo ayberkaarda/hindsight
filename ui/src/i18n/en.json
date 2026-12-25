@@ -1,0 +1,15 @@
+{
+  "app.name": "Hindsight",
+  "language.label": "Language",
+  "loading": "Loading the recording",
+  "empty.title": "No recording is open",
+  "empty.body": "Hindsight shows one recording at a time. Start the server with a recording to see it here. Opening a recording never changes it.",
+  "failure.title": "The recording cannot be shown",
+  "error.foreignHost": "The address does not belong to this server. Open the address that the command printed.",
+  "error.foreignOrigin": "Another web site sent this request, so it was refused.",
+  "error.badToken": "The token is missing or wrong. Open the address that the command printed, including the part after #.",
+  "error.unknownEndpoint": "The server does not know this request. The page and the server may be from different versions.",
+  "error.noRecording": "The server was started without a recording.",
+  "error.unreachable": "The server does not answer. Check that the command is still running, then reload this page.",
+  "error.unreadable": "The server sent an answer that this page does not understand. The page and the server may be from different versions."
+}
