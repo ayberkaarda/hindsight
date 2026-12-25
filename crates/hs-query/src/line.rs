@@ -20,9 +20,11 @@ impl Timeline<'_> {
         cancel: &Cancel,
     ) -> Result<Option<u64>, QueryError> {
         let mut before = tick;
+        // After its end the program is in no function.
+        let ended = tick > 0 && self.depth(tick, cancel)? == 0;
         // The first state decides in which function the search begins, all
         // others are at the calls that lead to it.
-        let mut at = tick;
+        let mut at = tick - u64::from(ended);
         loop {
             let Some((watch, depth)) = self.lines(symbols, at, cancel)? else { return Ok(None) };
             let Some(found) = self.last(&watch, before, cancel)?.tick else { return Ok(None) };

@@ -252,7 +252,9 @@ fn check_steps(path: &str) {
     for start in (0..trace.len()).step_by(trace.len() / 150 + 1).chain([trace.len() - 1]) {
         let tick = start as u64;
         let previous = timeline.previous_line(&symbols, tick, &cancel).unwrap();
-        assert_eq!(previous, walk(&trace, start, (0..start).rev(), lines), "{path} before {tick}");
+        // After the end there is no function, so the last one counts.
+        let from = if trace[start].depth == 0 { start - 1 } else { start };
+        assert_eq!(previous, walk(&trace, from, (0..start).rev(), lines), "{path} before {tick}");
         let next = timeline.next_line(&symbols, tick, &cancel).unwrap();
         assert_eq!(next, walk(&trace, start, start + 1..trace.len(), lines), "{path} after {tick}");
         found += usize::from(previous.is_some()) + usize::from(next.is_some());

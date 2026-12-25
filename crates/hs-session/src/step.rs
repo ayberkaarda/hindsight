@@ -78,7 +78,7 @@ impl Session {
             Step::InstructionBack | Step::Instruction => {
                 // After a call the program is as deep as before.
                 let depth = timeline.seek(tick, cancel)?.program.machine.depth() as u32;
-                let watch = Watch::Depth(depth);
+                let watch = Watch::Depth(depth.max(1));
                 match step {
                     Step::InstructionBack => jump(timeline.last(&watch, tick, cancel)?, nothing),
                     _ => jump(self.after(timeline, &watch, tick, cancel)?, nothing),
