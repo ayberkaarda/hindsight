@@ -45,7 +45,8 @@ fn main() {
         let spacing = Spacing { least: least * 1_000_000, most: most * 1_000_000, per_page };
         let start = Instant::now();
         let out = BufWriter::new(File::create(&path).unwrap());
-        let summary = record(&bytes, &meta, &mut host(), out, Options { spacing, stop: None }).unwrap();
+        let summary =
+            record(&bytes, &meta, &mut host(), out, Options { spacing, ..Options::default() }).unwrap();
         let recorded = start.elapsed();
         // Before and after, because the speed of the computer changes
         let (after, _) = without_recording(&module, &mut host());

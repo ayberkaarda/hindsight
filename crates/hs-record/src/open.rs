@@ -239,6 +239,11 @@ impl Recording {
         &self.initial
     }
 
+    /// Replays without compiled code from now on. The results are the same.
+    pub fn interpret(&mut self) {
+        self.initial.interpret();
+    }
+
     /// Size of the file in bytes.
     #[must_use]
     pub fn size(&self) -> u64 {

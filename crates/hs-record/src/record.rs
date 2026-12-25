@@ -38,6 +38,8 @@ pub struct Options<'a> {
     pub spacing: Spacing,
     /// Ends the recording when it becomes `true`
     pub stop: Option<&'a AtomicBool>,
+    /// Runs without compiled code. The recording is the same.
+    pub interpret: bool,
 }
 
 /// The result of a recording.
@@ -110,6 +112,9 @@ pub fn record(
     }
     let parsed = Arc::new(Module::new(module).map_err(StartError::from)?);
     let mut program = Program::new(parsed, meta.limits)?;
+    if options.interpret {
+        program.interpret();
+    }
     let mut pages = Pages::new(program.machine.store.memories());
     collect(&mut program, |memory, size, runs, bytes| {
         pages.resize(memory, size);

@@ -224,7 +224,12 @@ impl<'r> Replay<'r> {
             if self.tick() >= limit {
                 return Ok(());
             }
-            match self.program.advance_probed(limit, probe).map_err(|_| self.diverged(Mismatch::End))? {
+            let stop = if P::ACTIVE {
+                self.program.advance_probed(limit, probe)
+            } else {
+                self.program.advance(limit)
+            };
+            match stop.map_err(|_| self.diverged(Mismatch::End))? {
                 Stop::Limit => return Ok(()),
                 Stop::Returned if self.tick() == self.recording.end() => return Ok(()),
                 Stop::Host(call) => {

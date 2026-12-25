@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use hs_jit::Engine;
 use hs_vm::{
     CallError, Exit, Export, Extern, ExternType, HostCall, Limits, LinkError, Machine, Module, ModuleError,
     Probe, StateError, Store, Trap,
@@ -58,6 +59,7 @@ pub struct Program {
     /// Functions that run one after the other
     entries: Vec<u32>,
     entry: u32,
+    engine: Engine,
 }
 
 impl Program {
@@ -88,7 +90,13 @@ impl Program {
         let entries: Vec<u32> = store.start(instance).into_iter().chain([main]).collect();
         let mut machine = Machine::new(store);
         machine.call(entries[0], &[])?;
-        Ok(Self { machine, module, entries, entry: 0 })
+        let engine = Engine::new(&module);
+        Ok(Self { machine, module, entries, entry: 0, engine })
+    }
+
+    /// Runs without compiled code from now on. The results are the same.
+    pub fn interpret(&mut self) {
+        self.engine = Engine::interpreter();
     }
 
     /// The module.
@@ -104,18 +112,22 @@ impl Program {
     /// Returns [`CallError`] if the main function cannot be called. This does
     /// not happen for a program made by [`Self::new`].
     pub fn advance(&mut self, limit: u64) -> Result<Stop, CallError> {
-        self.advance_probed(limit, &mut ())
+        self.advance_with(|program| program.engine.run(&mut program.machine, limit))
     }
 
-    /// The same, and shows every instruction to a probe. If the probe stops
-    /// the program, the result is [`Stop::Limit`].
+    /// The same with the interpreter, and shows every instruction to a probe. If
+    /// the probe stops the program, the result is [`Stop::Limit`].
     ///
     /// # Errors
     ///
     /// As [`Self::advance`].
     pub fn advance_probed<P: Probe>(&mut self, limit: u64, probe: &mut P) -> Result<Stop, CallError> {
+        self.advance_with(|program| program.machine.run_probed(limit, probe))
+    }
+
+    fn advance_with(&mut self, mut run: impl FnMut(&mut Self) -> Exit) -> Result<Stop, CallError> {
         loop {
-            return Ok(match self.machine.run_probed(limit, probe) {
+            return Ok(match run(self) {
                 Exit::Limit => Stop::Limit,
                 Exit::Host(call) => Stop::Host(call),
                 Exit::Trapped(trap) => Stop::Trapped(trap),

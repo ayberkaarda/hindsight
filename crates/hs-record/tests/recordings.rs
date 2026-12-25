@@ -100,7 +100,8 @@ fn recorded(name: &str, text: &str, spacing: Spacing) -> Recorded {
     let mut host = Numbers::default();
     let calls = Arc::clone(&host.calls);
     let out = fs::File::create(&path).unwrap();
-    let summary = record(&module, &meta(), &mut host, out, Options { spacing, stop: None }).unwrap();
+    let summary =
+        record(&module, &meta(), &mut host, out, Options { spacing, ..Options::default() }).unwrap();
     // Start values for the fuzzer
     if let Some(keep) = std::env::var_os("KEEP_RECORDINGS") {
         fs::copy(&path, Path::new(&keep).join(name)).unwrap();
@@ -306,7 +307,7 @@ fn large_states_are_restored() {
     let spacing = Spacing { least: 3_000, most: 3_000, per_page: 1 };
     let module = wat::parse_str(text).unwrap();
     let out = fs::File::create(&path).unwrap();
-    let options = Options { spacing, stop: None };
+    let options = Options { spacing, ..Options::default() };
     record(&module, &Meta { limits, ..meta() }, &mut Numbers::default(), out, options).unwrap();
     let recording = Recording::open(&path).unwrap();
     assert!(recording.len() > 15);
@@ -436,7 +437,7 @@ fn verify_finds_a_wrong_result() {
     let other = honest.path.with_file_name("other.hsr");
     let module = wat::parse_str(rounds("")).unwrap();
     let out = fs::File::create(&other).unwrap();
-    let options = Options { spacing: CLOSE, stop: None };
+    let options = Options { spacing: CLOSE, ..Options::default() };
     record(&module, &meta(), &mut Liar(Numbers::default()), out, options).unwrap();
     // The events of the first segment from one file, everything else from the
     // other one

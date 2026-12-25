@@ -185,7 +185,7 @@ fn recorded(text: &str, cut: bool) -> (tempfile::TempDir, Recording) {
         directories: Vec::new(),
         limits: Limits { memory_pages: 2, table_entries: 10, stack_slots: 2_000, call_depth: 50 },
     };
-    let options = Options { spacing: Spacing { least: 100, most: 300, per_page: 10 }, stop: None };
+    let options = Options { spacing: Spacing { least: 100, most: 300, per_page: 10 }, ..Options::default() };
     let module = wat::parse_str(text).unwrap();
     record(&module, &meta, &mut Numbers(Random(77)), File::create(&path).unwrap(), options).unwrap();
     if cut {
