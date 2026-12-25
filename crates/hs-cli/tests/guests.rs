@@ -273,3 +273,76 @@ fn errors_contain_no_control_characters() {
     let error = String::from_utf8(error).unwrap();
     assert!(error.contains("owned") && !error.trim_end().contains(char::is_control), "{error:?}");
 }
+
+/// The demo: one question leads from the crash to the faulty line.
+#[test]
+fn from_the_crash_to_the_faulty_line() {
+    let folder = tempfile::tempdir().unwrap();
+    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guests/c/build/O0/ledger.wasm");
+    assert!(module.exists(), "{} is missing, run `just guests`", module.display());
+    let file = folder.path().join("ledger.hsr").display().to_string();
+    let recording = run(&["record", "--output", &file, module.to_str().unwrap()], "");
+    let messages = String::from_utf8(recording.stderr).unwrap();
+    assert!(messages.contains("The program failed: out of bounds memory access"), "{messages}");
+    let ask = |all: &[&str]| {
+        let answer = run(&[&[all[0], &file], &all[1..]].concat(), "");
+        String::from_utf8([answer.stdout, answer.stderr].concat()).unwrap()
+    };
+    let tick = |text: &str| text.split_whitespace().nth(1).unwrap().to_owned();
+    let source = include_str!("../../../guests/c/ledger.c");
+    let line = |text: &str| source.lines().position(|line| line.contains(text)).unwrap() + 1;
+
+    let state = ask(&["state", "--variables"]);
+    let crash = format!("#0   largest_gap  ledger.c:{}  ", line("llabs("));
+    assert!(
+        state.contains(&crash) && state.contains("next: 0x21736573 -> <outside of the memory>"),
+        "{state}"
+    );
+    let write = ask(&["find", "--variable", "account->next"]);
+    let fault = format!("set_label  ledger.c:{}  ", line("= text[i]"));
+    assert!(write.contains(&fault), "{write}");
+
+    // The same variable from the place of the fault, one function up
+    let state = ask(&["state", "--variables", "--at", &tick(&write)]);
+    assert!(state.contains("i: int = 15\n") && state.contains("\"travel expenses!\"\n"), "{state}");
+    let next = ask(&["find", "--variable", "1:account->next", "--before", &tick(&write)]);
+    assert!(next.contains(&fault), "{next}");
+    let step = ask(&["find", "--step", "--before", &tick(&write)]);
+    assert!(step.contains(&fault) && tick(&step) != tick(&write), "{step}");
+    let place = format!("ledger.c:{}", line("first = account"));
+    let start = ask(&["find", "--line", &place, "--before", &tick(&write)]);
+    assert!(start.contains(&format!("open_account  {place}  ")), "{start}");
+    let after = ask(&["find", "--step", "--after", &tick(&start)]);
+    assert!(after.contains(&format!("open_account  ledger.c:{}  ", line("set_label(account"))), "{after}");
+
+    // Before its first line the function has not written its variables. What
+    // is there comes from other functions.
+    let place = format!("ledger.c:{}", line("long long largest = 0"));
+    let start = ask(&["find", "--line", &place]);
+    let other = ask(&["find", "--variable", "largest", "--before", &tick(&start)]);
+    assert!(other.contains("this call of the function does not write it before"), "{other}");
+    let own = ask(&["find", "--variable", "largest", "--after", &tick(&start)]);
+    assert!(own.contains(&format!("largest_gap  {place}  ")), "{own}");
+
+    let comment = format!("ledger.c:{}", line("16 letters"));
+    let near = format!("The nearest lines with code: {} and {}", line("\"rent\""), line("\"travel"));
+    assert!(ask(&["find", "--line", &comment]).contains(&near));
+    assert!(ask(&["find", "--line", "other.c:1"]).contains("no source file"));
+    assert!(ask(&["find", "--variable", "other"]).contains("there is no variable other here"));
+    assert!(ask(&["find", "--variable", "account->other"]).contains("struct account has no field other"));
+    assert!(ask(&["find", "--variable", "9:account"]).contains("does not exist"));
+}
+
+#[test]
+fn a_program_without_debug_information() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name).display().to_string();
+    fs::write(path("test.wasm"), wat::parse_str(r#"(module (func (export "_start")))"#).unwrap()).unwrap();
+    run(&["record", "--output", &path("test.hsr"), &path("test.wasm")], "");
+    assert!(run(&["state", &path("test.hsr"), "--at", "0"], "").status.success());
+    for question in [&["state", "--variables"][..], &["find", "--step"], &["find", "--variable", "a"]] {
+        let answer = run(&[&[question[0], &path("test.hsr")], &question[1..]].concat(), "");
+        let error = String::from_utf8(answer.stderr).unwrap();
+        assert!(!answer.status.success() && error.contains("has no debug information"), "{error}");
+    }
+}
