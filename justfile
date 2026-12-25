@@ -12,7 +12,7 @@ setup:
 check: ui rust types-check shipped deny e2e
 
 # Format, lint and test the Rust workspace.
-rust: _frontend
+rust: _frontend testsuite
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked
@@ -22,6 +22,18 @@ ui:
     pnpm --dir ui types
     pnpm --dir ui lint
     pnpm --dir ui test
+
+# Download the official WebAssembly test suite at a pinned commit.
+testsuite:
+    node scripts/fetch-testsuite.mjs
+
+# Run the official test suite and write its report.
+testsuite-report $UPDATE_REPORT="1": testsuite
+    cargo test --locked -p hs-vm --test spec
+
+# Compare random programs with Wasmtime for the given number of seconds.
+diff seconds="60":
+    cargo run --release --locked -p hs-diff -- {{seconds}}
 
 # Write the TypeScript types generated from Rust.
 types:
