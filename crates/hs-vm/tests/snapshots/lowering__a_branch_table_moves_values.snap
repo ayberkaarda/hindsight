@@ -1,0 +1,18 @@
+---
+source: crates/hs-vm/tests/lowering.rs
+expression: "listing(\"(func $table (param $i i32) (result i32)\n           (block $a (result i32)\n             (i32.const 5)\n             (block $b (result i32)\n               (i32.const 6) (i32.const 7)\n               (br_table $b $a 2 (local.get $i)))\n             (drop)))\")"
+---
+function 0 table
+    0 0x001e  enter params=1 slots=5
+    1 0x0022  s1 = 5
+    2 0x002a  s3 = 7
+    3 0x002a  br_table s0 count=2
+    4 0x002a  br 10
+    5 0x002a  br 8
+    6 0x002a  br 7
+    7 0x002a  return s3
+    8 0x002a  s1 = s3
+    9 0x002a  br 12
+   10 0x002a  s2 = s3
+   11 0x002a  br 12
+   12 0x0032  return s1

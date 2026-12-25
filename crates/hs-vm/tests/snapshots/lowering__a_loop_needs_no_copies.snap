@@ -1,0 +1,11 @@
+---
+source: crates/hs-vm/tests/lowering.rs
+expression: "listing(\"(func $sum (param $n i32) (result i32) (local $sum i32)\n           (block $done\n             (loop $next\n               (br_if $done (i32.eqz (local.get $n)))\n               (local.set $sum (i32.add (local.get $sum) (local.get $n)))\n               (local.set $n (i32.sub (local.get $n) (i32.const 1)))\n               (br $next)))\n           (local.get $sum))\")"
+---
+function 0 sum
+    0 0x0020  enter params=1 slots=4
+    1 0x0027  br 5 if not s0
+    2 0x002d  s1 = i32.add s1, s0
+    3 0x0034  s0 = i32.sub s0, 1
+    4 0x0037  br 1
+    5 0x003d  return s1

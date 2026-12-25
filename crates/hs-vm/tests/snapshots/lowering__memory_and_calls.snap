@@ -1,0 +1,21 @@
+---
+source: crates/hs-vm/tests/lowering.rs
+expression: "listing(\"(func $store (param $at i32) (result i32)\n           (i32.store8 offset=4 (local.get $at) (i32.const 255))\n           (memory.fill (local.get $at) (i32.const 0) (i32.const 16))\n           (i32.load (local.get $at)))\n         (func $twice (param $at i32) (result i32)\n           (i32.add (call $store (local.get $at)) (call $store (i32.const 64))))\")"
+---
+function 0 store
+    0 0x001f  enter params=1 slots=4
+    1 0x0024  s2 = 255
+    2 0x0024  i32.store8 [s0 + 4], s2
+    3 0x002d  s2 = 0
+    4 0x002d  s3 = 16
+    5 0x002d  memory.fill s0, s2, s3
+    6 0x0032  s1 = i32.load [s0 + 0]
+    7 0x0035  return s1
+function 1 twice
+    8 0x0038  enter params=1 slots=3
+    9 0x003a  s1 = s0
+   10 0x003a  call 0 args=s1..
+   11 0x003f  s2 = 64
+   12 0x003f  call 0 args=s2..
+   13 0x0041  s1 = i32.add s1, s2
+   14 0x0042  return s1
