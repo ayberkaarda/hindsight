@@ -8,7 +8,7 @@ Interpreting is too slow to reach any moment of a long recording within a tenth 
 
 ## Decision
 
-A single-pass compiler turns the internal instructions of one function into x86-64 code, using `iced-x86` as the assembler. The interpreter stays the reference and executes the last instructions before a target, as well as everything that needs a hook on each instruction.
+A single-pass compiler turns the internal instructions of one function into x86-64 code, using `iced-x86` as the assembler. The interpreter stays the reference and executes the last instructions before a target, as well as everything that needs a hook on each instruction. Compiled code has no behaviour of its own for failures and rare instructions: it stops in front of them, and the interpreter executes them. [How the compiler works](../internals/compiler.md).
 
 ## Alternatives
 
@@ -16,5 +16,6 @@ A single-pass compiler turns the internal instructions of one function into x86-
 
 ## Consequences
 
+- Calls and returns are slower than they could be, because a saved state must be able to continue in the middle of them ([benchmarks](../benchmarks.md)).
 - One processor architecture. On others the interpreter does all the work, slower but with the same results.
-- `unsafe` code exists in this crate and in one memory module only. Every block states why it is sound.
+- `unsafe` code exists in this crate only. Every block states why it is sound.

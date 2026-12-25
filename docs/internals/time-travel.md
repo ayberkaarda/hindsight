@@ -12,7 +12,7 @@ A tick is the number of executed instructions. The state at tick `t` is the one 
 
 The last one makes steps backwards short: one step back is a seek to `t - 1`.
 
-A snapshot depends on up to 32 earlier ones. They are read, checked and expanded on up to eight threads, and then used from the last one back, so each page is written once.
+A snapshot depends on up to 32 earlier ones. They are read, checked and expanded on up to eight threads, large ones in several parts, and then used from the last one back, so each page is written once.
 
 ## Search
 
@@ -47,12 +47,14 @@ One computer, one program: `guests/rust` `sort` with 4,700,000 numbers, 5.08 bil
 cargo run --release -p hs-query --example measure -- guests/rust/target/wasm32-wasip1/release/sort.wasm 4700000
 ```
 
-| Million ticks between snapshots | File | Seek anywhere | Seek 20 million further | One step back | Last write to 8 bytes |
-|---|---|---|---|---|---|
-| 25 to 100 | 1642 MB | 152 ms | 52 ms | 14 ms | 254 ms |
-| 50 to 200 | 1113 MB | 178 ms | 53 ms | 15 ms | 298 ms |
-| 50 to 400 (default) | 814 MB | 246 ms | 60 ms | 15 ms | 795 ms |
+| Million ticks between snapshots | File | Recording | Seek anywhere | Seek 20 million further | One step back | Last write to 8 bytes |
+|---|---|---|---|---|---|---|
+| 50 to 200 | 1113 MB | 1.40× | 72 ms | 24 ms | 12 ms | 336 ms |
+| 50 to 400 (default) | 814 MB | 1.31× | 76 ms | 25 ms | 12 ms | 687 ms |
+| 100 to 800 | 492 MB | 1.32× | 161 ms | 27 ms | 14 ms | 1280 ms |
 
-The time of a search includes all segments it had to replay. Recording took between 1.0 and 1.4 times as long as running without it; the differences between runs are as large as the overhead. An earlier run on the same computer under load gave times that were up to twice as long.
+"Recording" compares with running the same program without a recording. The time of a search includes all segments it had to replay.
 
-The goal for a seek is 100 ms, and it is not reached yet. About 60 to 100 ms go into loading the snapshot, the rest into executing instructions up to the target. Closer snapshots cost much space and help little. The compiler is meant to shorten the second part.
+Before there was compiled code, the default needed 246 ms for a seek. Compiled code alone brought it to 132 ms, because loading a snapshot took most of the rest. Snapshots are now cut into frames that are compressed and expanded on several threads. That also made recording cheaper: 1.31 instead of about 4 to 6 times the time of the compiled program.
+
+The searches use the interpreter, because a probe looks at each instruction.
