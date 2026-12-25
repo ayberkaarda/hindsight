@@ -55,6 +55,13 @@ mod interpret {
             Self
         }
 
+        /// The same here, because nothing is compiled.
+        #[doc(hidden)]
+        #[must_use]
+        pub fn without_tracking(_module: &Arc<Module>) -> Self {
+            Self
+        }
+
         /// Number of functions that have been compiled.
         #[must_use]
         pub fn compiled(&self) -> usize {
