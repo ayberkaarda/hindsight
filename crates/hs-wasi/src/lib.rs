@@ -152,17 +152,71 @@ impl Wasi {
     }
 }
 
-/// What a replayed call wrote to an open file, with the number of the file.
-/// Nothing if the call was something else or failed.
-#[must_use]
-pub fn written(call: &ReplayedCall<'_>) -> Option<(u32, Vec<u8>)> {
-    if call.function()? != (MODULE, "fd_write") || call.event.results != [0] {
+/// A stream of the replayed program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    /// Standard output
+    Output,
+    /// Standard error
+    Errors,
+}
+
+/// Finds what a replayed program writes to its standard streams.
+#[derive(Debug)]
+pub struct Streams {
+    /// The numbers under which the streams are open. A program can close them
+    /// and use the numbers for files.
+    open: Vec<(u32, Stream)>,
+}
+
+impl Default for Streams {
+    fn default() -> Self {
+        Self { open: vec![(1, Stream::Output), (2, Stream::Errors)] }
+    }
+}
+
+impl Streams {
+    /// Must see every call of the replay, from its start. Returns what the
+    /// call wrote to a stream.
+    pub fn observe(&mut self, call: &ReplayedCall<'_>) -> Option<(Stream, Vec<u8>)> {
+        let (module, name) = call.function()?;
+        if module != MODULE || call.event.results != [0] {
+            return None;
+        }
+        match name {
+            "fd_close" => {
+                let closed = *call.arguments(1).first()? as u32;
+                self.open.retain(|(number, _)| *number != closed);
+                None
+            }
+            "fd_renumber" => {
+                let [from, to] = *call.arguments(2) else { return None };
+                let (from, to) = (from as u32, to as u32);
+                if from != to {
+                    self.open.retain(|(number, _)| *number != to);
+                    self.open.iter_mut().filter(|open| open.0 == from).for_each(|open| open.0 = to);
+                }
+                None
+            }
+            "fd_write" => {
+                let [file, buffers, count, _] = *call.arguments(4) else { return None };
+                let stream = self.open.iter().find(|(number, _)| u64::from(*number) == file)?.1;
+                Some((stream, written(call, buffers as u32, count as u32)?))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn written(call: &ReplayedCall<'_>, buffers: u32, count: u32) -> Option<Vec<u8>> {
+    let list = call.memory(buffers, count.checked_mul(8)?)?;
+    // The last write of the call is the number of written bytes. In a file
+    // made by an attacker it can be anything.
+    let (_, length) = call.event.writes.iter().last()?;
+    let length = u32::from_le_bytes(length.try_into().ok()?);
+    if length as usize > functions::LARGEST_TRANSFER {
         return None;
     }
-    let [file, buffers, count, _] = *call.arguments(4) else { return None };
-    let list = call.memory(buffers as u32, (count as u32).checked_mul(8)?)?;
-    // The last write of the call is the number of written bytes.
-    let length = u32::from_le_bytes(call.event.writes.last()?.bytes.as_slice().try_into().ok()?);
     let mut bytes = Vec::new();
     for pair in list.as_chunks::<8>().0 {
         let [a, b, c, d, e, f, g, h] = *pair;
@@ -170,7 +224,7 @@ pub fn written(call: &ReplayedCall<'_>) -> Option<(u32, Vec<u8>)> {
         let part = u32::from_le_bytes([e, f, g, h]).min(left);
         bytes.extend(call.memory(u32::from_le_bytes([a, b, c, d]), part)?);
     }
-    Some((file as u32, bytes))
+    Some(bytes)
 }
 
 impl Host for Wasi {

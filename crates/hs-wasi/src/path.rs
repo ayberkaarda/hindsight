@@ -2,8 +2,10 @@
 //!
 //! The program must not leave these directories. Links are never followed, so
 //! the position of a path can be computed from its text, and `..` cannot lead
-//! out through a link. Another process that replaces a directory by a link at
-//! the same moment is not covered; the program itself cannot create links.
+//! out through a link. An open directory is only a path here, and the program
+//! can rename what the path goes through. So each use checks every part again,
+//! and links cannot be renamed. Another process that replaces a directory by a
+//! link at the same moment is not covered.
 
 use std::fs::Metadata;
 use std::path::PathBuf;
@@ -39,6 +41,7 @@ impl Place {
         if path.starts_with('/') {
             return Err(Errno::NOTCAPABLE);
         }
+        self.check()?;
         let mut place = self.clone();
         for name in path.split('/') {
             // A name behind this one means that this one is a directory.
@@ -61,6 +64,22 @@ impl Place {
         Ok(place)
     }
 
+    /// Checks that every part of an open directory is still a directory and
+    /// not a link. The directories above the first one can also be inside of
+    /// another given directory.
+    pub fn check(&self) -> Result<(), Errno> {
+        if self.root.canonicalize()? != self.root {
+            return Err(Errno::NOTCAPABLE);
+        }
+        let mut place = Self { root: self.root.clone(), names: Vec::new() };
+        place.check_directory()?;
+        for name in &self.names {
+            place.names.push(name.clone());
+            place.check_directory()?;
+        }
+        Ok(())
+    }
+
     /// The path on this computer.
     pub fn host(&self) -> PathBuf {
         let mut path = self.root.clone();
@@ -80,11 +99,7 @@ impl Place {
     }
 
     fn check_directory(&self) -> Result<(), Errno> {
-        if self.names.is_empty() || self.metadata_without_link()?.is_dir() {
-            Ok(())
-        } else {
-            Err(Errno::NOTDIR)
-        }
+        if self.metadata_without_link()?.is_dir() { Ok(()) } else { Err(Errno::NOTDIR) }
     }
 }
 

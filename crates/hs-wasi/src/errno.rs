@@ -24,6 +24,7 @@ impl Errno {
     pub const NOTSUP: Self = Self(58);
     pub const PIPE: Self = Self(64);
     pub const SPIPE: Self = Self(70);
+    pub const XDEV: Self = Self(75);
     /// The path leads out of the directories the program may see.
     pub const NOTCAPABLE: Self = Self(76);
 }
@@ -45,6 +46,7 @@ impl From<io::Error> for Errno {
             ErrorKind::NotADirectory => Self::NOTDIR,
             ErrorKind::DirectoryNotEmpty => Self::NOTEMPTY,
             ErrorKind::StorageFull => Self::NOSPC,
+            ErrorKind::CrossesDevices => Self::XDEV,
             ErrorKind::BrokenPipe => Self::PIPE,
             ErrorKind::Unsupported => Self::NOTSUP,
             _ => Self::IO,

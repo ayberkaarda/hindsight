@@ -9,11 +9,11 @@ use hs_vm::{FuncType, ValType};
 
 use crate::Wasi;
 use crate::errno::Errno;
-use crate::files::{self, APPEND, FileType, Item, Mode, SEEK, Stat, TELL};
+use crate::files::{self, FileType, Item, Mode, SEEK, Stat, TELL, WRITE};
 
 /// Most bytes that one call reads or writes. Programs must accept shorter
 /// results, and the recorder keeps every read byte.
-const LARGEST_TRANSFER: usize = 16 << 20;
+pub(crate) const LARGEST_TRANSFER: usize = 16 << 20;
 
 macro_rules! functions {
     ($($function:ident $name:literal $params:literal;)*) => {
@@ -134,11 +134,18 @@ impl Wasi {
                 }
             }
             Function::FdClose => files.close(arg(0))?,
-            Function::FdDatasync | Function::FdSync => match &files.get(arg(0))?.item {
-                Item::File(file) => file.sync_all()?,
-                Item::Directory { .. } => {}
-                _ => return Err(Errno::INVAL),
-            },
+            Function::FdDatasync | Function::FdSync => {
+                let file = files.get(arg(0))?;
+                let file_rights = file.rights;
+                match &file.item {
+                    // Windows refuses this for a file that is only read. There is
+                    // nothing to write then.
+                    Item::File(file) if file_rights & WRITE != 0 => file.sync_all()?,
+                    Item::File(_) => {}
+                    Item::Directory { .. } => {}
+                    _ => return Err(Errno::INVAL),
+                }
+            }
             Function::FdFdstatGet => {
                 let file = files.get(arg(0))?;
                 // A terminal is recognised by the missing right to seek.
@@ -151,12 +158,7 @@ impl Wasi {
                 guest.write(arg(1), &stat)?;
             }
             Function::FdFdstatSetFlags => {
-                let (file, flags) = (files.get(arg(0))?, arg(1) as u16);
-                // The way of writing is chosen when the file is opened.
-                if (file.flags ^ flags) & APPEND != 0 {
-                    return Err(Errno::NOTSUP);
-                }
-                file.flags = flags;
+                files.get(arg(0))?.flags = arg(1) as u16;
             }
             Function::FdFdstatSetRights => {
                 let file = files.get(arg(0))?;
@@ -191,7 +193,9 @@ impl Wasi {
                 let space = guest.read(arg(1), arg(2))?.len();
                 let from = long(3);
                 let mut bytes = Vec::new();
-                for (next, (name, ty)) in (from + 1..).zip(files.list(arg(0), from)?) {
+                let mut next = from;
+                for (name, ty) in files.list(arg(0), from)? {
+                    next += 1;
                     if bytes.len() >= space {
                         break;
                     }
@@ -235,7 +239,7 @@ impl Wasi {
             Function::PathFilestatSetTimes => {
                 let place = files.place(arg(0), &path(guest, 2)?)?;
                 place.metadata_without_link()?;
-                let file = fs::OpenOptions::new().write(true).open(place.host())?;
+                let file = files::open_for_times(&place.host())?;
                 files::set_times(&file, long(4), long(5), arg(6) as u16)?;
             }
             Function::PathOpen => {
@@ -273,23 +277,19 @@ impl Wasi {
             Function::PathRename => {
                 let from = files.place(arg(0), &path(guest, 1)?)?;
                 let to = files.place(arg(3), &path(guest, 4)?)?;
-                if from.names.is_empty() || to.names.is_empty() {
-                    return Err(Errno::NOTCAPABLE);
-                }
-                fs::rename(from.host(), to.host())?;
+                files.rename(&from, &to)?;
             }
             Function::PathUnlinkFile => {
-                let place = files.place(arg(0), &path(guest, 1)?)?;
-                if place.metadata()?.is_dir() {
-                    return Err(Errno::ISDIR);
-                }
-                fs::remove_file(place.host())?;
+                files::remove_file(&files.place(arg(0), &path(guest, 1)?)?)?;
             }
 
             Function::PollOneoff => self.poll(guest, arg(0), arg(1), arg(2), arg(3))?,
             Function::RandomGet => {
-                // Checked first, so that the size of the buffer is limited.
-                let mut bytes = vec![0; guest.read(arg(0), arg(1))?.len()];
+                let length = guest.read(arg(0), arg(1))?.len();
+                if length > LARGEST_TRANSFER {
+                    return Err(Errno::INVAL);
+                }
+                let mut bytes = vec![0; length];
                 getrandom::fill(&mut bytes).map_err(|_| Errno::IO)?;
                 guest.write(arg(0), &bytes)?;
             }

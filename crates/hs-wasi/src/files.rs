@@ -180,7 +180,7 @@ impl Files {
         let id = number(&path);
         let (rights, inheriting) = (mode.rights, mode.inheriting);
         if found.as_ref().is_some_and(Metadata::is_dir) {
-            if mode.create || mode.truncate {
+            if mode.create || mode.truncate || (rights & WRITE != 0 && !mode.directory) {
                 return Err(Errno::ISDIR);
             }
             let item = Item::Directory { place, listing: Vec::new() };
@@ -190,16 +190,14 @@ impl Files {
         if mode.directory {
             return Err(Errno::NOTDIR);
         }
-        let append = mode.flags & APPEND != 0;
-        let write = rights & WRITE != 0 || mode.truncate || append;
+        let write = rights & WRITE != 0 || mode.truncate;
         let file = OpenOptions::new()
             .read(rights & READ != 0 || !write)
-            .write(write && !append)
-            .append(append)
+            .write(write)
             // Creating needs the right to write on this side, even if the
             // program only wants to read the new file.
             .create(mode.create && write)
-            .truncate(mode.truncate && !append)
+            .truncate(mode.truncate)
             .open(&path);
         let file = match file {
             Err(error) if error.kind() == io::ErrorKind::NotFound && mode.create => {
@@ -208,9 +206,6 @@ impl Files {
             }
             other => other?,
         };
-        if mode.truncate && append {
-            file.set_len(0)?;
-        }
         let ty = FileType::Regular;
         let item = Item::File(file);
         self.add(OpenFile { item, ty, id, flags: mode.flags, rights, inheriting, name: None })
@@ -239,12 +234,21 @@ impl Files {
         if file.rights & WRITE == 0 {
             return Err(Errno::BADF);
         }
+        // Only this program writes to the file, so going to the end first is
+        // the same as appending. On Windows a file opened for appending could
+        // not be cut.
+        let append = file.flags & APPEND != 0 && at.is_none();
         match &mut file.item {
             Item::Output(output) if at.is_none() => {
                 output.write_all(bytes)?;
                 output.flush()?;
             }
-            Item::File(file) => at_position(file, at, |file| file.write_all(bytes))?,
+            Item::File(file) => {
+                if append {
+                    file.seek(SeekFrom::End(0))?;
+                }
+                at_position(file, at, |file| file.write_all(bytes))?;
+            }
             Item::Directory { .. } => return Err(Errno::ISDIR),
             Item::Input(_) | Item::Output(_) => return Err(Errno::SPIPE),
         }
@@ -256,9 +260,31 @@ impl Files {
         let (id, ty) = (file.id, file.ty);
         match &file.item {
             Item::File(file) => Ok(Stat::new(id, &file.metadata()?)),
-            Item::Directory { place, .. } => Ok(Stat::new(id, &place.metadata()?)),
+            Item::Directory { place, .. } => {
+                place.check()?;
+                Ok(Stat::new(id, &place.metadata()?))
+            }
             _ => Ok(Stat { id, ty, size: 0, accessed: 0, modified: 0 }),
         }
+    }
+
+    /// Renames a file or directory. Open directories keep their meaning.
+    pub fn rename(&mut self, from: &Place, to: &Place) -> Result<(), Errno> {
+        if from.names.is_empty() || to.names.is_empty() {
+            return Err(Errno::NOTCAPABLE);
+        }
+        // A moved link could take the place of a directory that is open.
+        from.metadata_without_link()?;
+        std::fs::rename(from.host(), to.host())?;
+        for file in self.open.iter_mut().flatten() {
+            if let Item::Directory { place, .. } = &mut file.item
+                && place.root == from.root
+                && let Some(below) = place.names.strip_prefix(from.names.as_slice())
+            {
+                *place = Place { root: to.root.clone(), names: [&to.names, below].concat() };
+            }
+        }
+        Ok(())
     }
 
     /// The entries of a directory from a position on. Position 0 reads the
@@ -267,6 +293,7 @@ impl Files {
         let Item::Directory { place, listing } = &mut self.get(number)?.item else {
             return Err(Errno::NOTDIR);
         };
+        place.check()?;
         if from == 0 {
             *listing = vec![(".".to_owned(), FileType::Directory), ("..".to_owned(), FileType::Directory)];
             for entry in place.host().read_dir()? {
@@ -325,6 +352,33 @@ pub(crate) fn set_times(file: &File, accessed: u64, modified: u64, flags: u16) -
         times = times.set_modified(time);
     }
     Ok(file.set_times(times)?)
+}
+
+/// Opens a file or directory to change its times.
+pub(crate) fn open_for_times(path: &std::path::Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Only the right to write attributes, and the flag that is needed to
+        // open a directory
+        OpenOptions::new().access_mode(0x100).custom_flags(0x0200_0000).open(path)
+    }
+    #[cfg(not(windows))]
+    File::open(path)
+}
+
+/// Removes a file or a link.
+pub(crate) fn remove_file(place: &Place) -> Result<(), Errno> {
+    let found = place.metadata()?;
+    if found.is_dir() {
+        return Err(Errno::ISDIR);
+    }
+    let path = place.host();
+    match std::fs::remove_file(&path) {
+        // On Windows a link to a directory is removed like a directory.
+        Err(_) if cfg!(windows) && found.is_symlink() => Ok(std::fs::remove_dir(&path)?),
+        other => Ok(other?),
+    }
 }
 
 /// Nanoseconds since 1970.
