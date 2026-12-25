@@ -33,7 +33,7 @@ Every chunk has the same frame:
 | `MODL` | zstd: the module file |
 | `EVNT` | zstd: one postcard value for each event of the segment |
 | `SNAP` | zstd: length of the head (8 bytes), head, pages |
-| `SEGM` | postcard: start and end tick, number of events, written pages, whether the snapshot is complete, state hash |
+| `SEGM` | postcard: start and end tick, number of events, size of the memories, written pages, whether the snapshot is complete, state hash |
 | `DONE` | postcard: how the program ended |
 
 The types are in `crates/hs-record/src/model.rs` and `crates/hs-vm/src/state.rs`; postcard writes their fields in order.

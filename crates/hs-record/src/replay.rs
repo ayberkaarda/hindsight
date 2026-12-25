@@ -1,11 +1,12 @@
 //! Runs a recording again. No function outside the machine is called.
 
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hs_vm::{CallError, Probe, StateError};
 
 use crate::hash::Pages;
-use crate::open::Events;
+use crate::open::{Events, Snapshot, pages_size};
 use crate::program::{Program, Stop};
 use crate::{Event, Hash, Outcome, PAGE, PageRuns, Recording};
 
@@ -118,33 +119,39 @@ impl<'r> Replay<'r> {
     /// Returns [`ReplayError`] if a snapshot cannot be read. The replay must
     /// not be used any more then.
     pub fn restore(&mut self, segment: usize) -> Result<(), ReplayError> {
-        let last = self.recording.snapshot(segment)?;
-        self.program.restore(&last.state)?;
-        let complete = |index: &usize| self.recording.segment(*index).is_some_and(|found| found.complete);
+        let recording = self.recording;
+        let complete = |index: &usize| recording.segment(*index).is_some_and(|found| found.complete);
         let first = (0..=segment).rev().find(complete);
-        let store = &mut self.program.machine.store;
-        let initial = &self.recording.initial().machine.store;
-        for address in 0..store.memories() as u32 {
-            let Some(memory) = store.memory_mut(address) else { continue };
-            memory.clear();
-            if let (None, Some(initial)) = (first, initial.memory(address)) {
-                memory.write(0, initial.bytes()).map_err(|_| StateError("the size of a memory"))?;
+        let initial = &recording.initial().machine.store;
+        // From the last snapshot back, so that each page is written once.
+        let mut done: Vec<Vec<bool>> = Vec::new();
+        let mut end = segment + 1;
+        while end > first.unwrap_or(0) {
+            let (start, snapshots) = load_group(recording, first.unwrap_or(0), end)?;
+            if end == segment + 1 {
+                let last = snapshots.last().ok_or(StateError("a snapshot"))?;
+                self.program.restore(&last.state)?;
+                for address in 0..self.program.machine.store.memories() as u32 {
+                    let Some(memory) = self.program.machine.store.memory_mut(address) else { continue };
+                    memory.clear();
+                    if let (None, Some(initial)) = (first, initial.memory(address)) {
+                        memory.write(0, initial.bytes()).map_err(|_| StateError("the size of a memory"))?;
+                    }
+                    done.push(vec![false; memory.tracked_pages() as usize]);
+                }
             }
-        }
-        for index in first.unwrap_or(0)..=segment {
-            let earlier;
-            let snapshot = if index == segment {
-                &last
-            } else {
-                earlier = self.recording.snapshot(index)?;
-                &earlier
-            };
-            for (memory, page, bytes) in snapshot.pages() {
-                let memory = store.memory_mut(memory as u32);
-                memory
-                    .and_then(|memory| memory.write(page * PAGE as u32, bytes).ok())
-                    .ok_or(StateError("the size of a memory"))?;
+            for (memory, page, bytes) in snapshots.iter().rev().flat_map(Snapshot::pages) {
+                let done = done.get_mut(memory).and_then(|done| done.get_mut(page as usize));
+                let done = done.ok_or(StateError("the size of a memory"))?;
+                if !*done {
+                    *done = true;
+                    let memory = self.program.machine.store.memory_mut(memory as u32);
+                    memory
+                        .and_then(|memory| memory.write(page * PAGE as u32, bytes).ok())
+                        .ok_or(StateError("the size of a memory"))?;
+                }
             }
+            end = start;
         }
         clear_written(&mut self.program);
         self.segment = None;
@@ -280,6 +287,57 @@ impl<'r> Replay<'r> {
         };
         if same { Ok(()) } else { Err(self.diverged(Mismatch::End)) }
     }
+}
+
+/// Most bytes of the pages that are loaded at the same time.
+const GROUP: u64 = 512 << 20;
+/// Below this size starting threads takes longer than loading.
+const SMALL: u64 = 2 << 20;
+/// Most threads that load snapshots.
+const LOADERS: usize = 8;
+
+/// Loads the snapshots before `end`, but none before `first`. Returns the
+/// number of the first loaded one. Reading and expanding them takes most of
+/// the time of a restore, so it happens on several threads.
+fn load_group(recording: &Recording, first: usize, end: usize) -> io::Result<(usize, Vec<Snapshot>)> {
+    let mut start = end;
+    let mut size = 0;
+    while start > first {
+        let more = recording.segment(start - 1).map_or(0, pages_size);
+        if size + more > GROUP && start < end {
+            break;
+        }
+        size += more;
+        start -= 1;
+    }
+    let threads = LOADERS.min(end - start).min(std::thread::available_parallelism().map_or(1, usize::from));
+    if threads < 2 || size < SMALL {
+        return Ok((start, (start..end).map(|index| recording.snapshot(index)).collect::<Result<_, _>>()?));
+    }
+    let next = AtomicUsize::new(start);
+    let work = || {
+        let mut loaded = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= end {
+                return Ok(loaded);
+            }
+            loaded.push((index, recording.snapshot(index)?));
+        }
+    };
+    let results: Vec<io::Result<Vec<(usize, Snapshot)>>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    let mut all = Vec::new();
+    for result in results {
+        all.extend(result?);
+    }
+    all.sort_unstable_by_key(|(index, _)| *index);
+    Ok((start, all.into_iter().map(|(_, snapshot)| snapshot).collect()))
 }
 
 fn clear_written(program: &mut Program) {

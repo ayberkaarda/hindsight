@@ -289,6 +289,38 @@ fn other_versions_are_refused_and_left_alone() {
     assert!(matches!(open(12), OpenError::EngineVersion { found: 99 }));
 }
 
+/// Large snapshots are loaded on several threads.
+#[test]
+fn large_states_are_restored() {
+    // Writes 60 pages of 64 KiB in changing order, many of them repeatedly.
+    let text = r#"(module (memory 61) (func (export "_start") (local $i i32) (local $at i32)
+        (loop $again
+            (local.set $at (i32.and (i32.mul (local.get $i) (i32.const 4099)) (i32.const 0x3bffff)))
+            (memory.fill (local.get $at) (local.get $i) (i32.const 5000))
+            (i32.store (local.get $at) (i32.mul (local.get $i) (i32.const 0x9e3779b1)))
+            (br_if $again (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 9000))))))"#;
+    let limits = Limits { memory_pages: 61, ..meta().limits };
+    let folder = TempFolder(std::env::temp_dir().join(format!("hindsight-{}-large", std::process::id())));
+    fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("test.hsr");
+    let spacing = Spacing { least: 3_000, most: 3_000, per_page: 1 };
+    let module = wat::parse_str(text).unwrap();
+    let out = fs::File::create(&path).unwrap();
+    let options = Options { spacing, stop: None };
+    record(&module, &Meta { limits, ..meta() }, &mut Numbers::default(), out, options).unwrap();
+    let recording = Recording::open(&path).unwrap();
+    assert!(recording.len() > 15);
+    let mut forward = Replay::new(&recording);
+    let mut used = Replay::new(&recording);
+    for index in 0..recording.len() {
+        forward.advance(recording.segment(index).unwrap().end).unwrap();
+        used.restore(index).unwrap();
+        assert_eq!(used.program.state(), forward.program.state());
+        let bytes = |replay: &Replay<'_>| replay.program.machine.store.memory(0).unwrap().bytes().to_vec();
+        assert!(bytes(&used) == bytes(&forward), "segment {index}");
+    }
+}
+
 /// Replaces the content of a chunk and corrects the checksum.
 fn with_chunk(bytes: &[u8], borders: &[usize], chunk: usize, content: &[u8]) -> Vec<u8> {
     let tag = &bytes[borders[chunk]..][..4];

@@ -285,8 +285,7 @@ impl Recording {
         if !self.initial.state().machine.tables.is_empty() {
             head += u64::from(limits.table_entries) * 10;
         }
-        let memory = u64::from(limits.memory_pages) * WASM_PAGE as u64;
-        let content = chunk::expand(&self.load(entry.snapshot)?, head + memory)?;
+        let content = chunk::expand(&self.load(entry.snapshot)?, head + pages_size(&entry.segment))?;
         let (length, rest) = content.split_first_chunk().ok_or_else(|| invalid(DAMAGED))?;
         let length = u64::from_le_bytes(*length);
         if length > head {
@@ -296,7 +295,8 @@ impl Recording {
         let (state, pages): (SavedState, Vec<PageRuns>) =
             postcard::from_bytes(encoded).map_err(|_| invalid(DAMAGED))?;
         let sizes = &state.machine.memory_pages;
-        let fits = sizes.len() == pages.len()
+        let fits = *sizes == entry.segment.memory_pages
+            && sizes.len() == pages.len()
             && sizes.iter().zip(&pages).all(|(size, runs)| {
                 size.checked_mul((WASM_PAGE / PAGE) as u32).is_some_and(|size| runs.is_valid(size))
             });
@@ -328,6 +328,16 @@ impl Recording {
             return Err(invalid("the file has changed since it was opened"));
         }
         Ok(content)
+    }
+}
+
+/// Most bytes of the pages in the snapshot at the end of a segment.
+pub(crate) fn pages_size(segment: &Segment) -> u64 {
+    if segment.complete {
+        segment.memory_pages.iter().map(|size| u64::from(*size) * WASM_PAGE as u64).sum()
+    } else {
+        // Only written pages can have changed.
+        segment.written.iter().map(|runs| runs.len() as u64 * PAGE as u64).sum()
     }
 }
 
@@ -422,7 +432,6 @@ impl<R: Read> Scan<R> {
         outcome: &mut Option<Outcome>,
     ) -> io::Result<Option<Damage>> {
         let memories = initial.machine.store.memories();
-        let pages = limits.memory_pages * (WASM_PAGE / PAGE) as u32;
         let mut end = 0;
         let mut chain = 0;
         // Where the segment begins that is being read
@@ -462,7 +471,14 @@ impl<R: Read> Scan<R> {
                 && segment.start == end
                 && segment.end >= segment.start
                 && segment.written.len() == memories
-                && segment.written.iter().all(|runs| runs.is_valid(pages));
+                && segment.memory_pages.len() == memories
+                && segment.memory_pages.iter().map(|size| u64::from(*size)).sum::<u64>()
+                    <= u64::from(limits.memory_pages)
+                && segment
+                    .written
+                    .iter()
+                    .zip(&segment.memory_pages)
+                    .all(|(runs, size)| runs.is_valid(size * (WASM_PAGE / PAGE) as u32));
             if !fits {
                 return damage(offset, "a segment does not follow the one before");
             }

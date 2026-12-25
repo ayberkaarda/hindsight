@@ -146,6 +146,7 @@ impl<W: Write> Encoder<W> {
             start: part.start,
             end: part.state.machine.tick,
             events: part.event_count,
+            memory_pages: part.state.machine.memory_pages.clone(),
             written: part.written.iter().map(|(runs, _)| runs.clone()).collect(),
             complete,
             hash,
