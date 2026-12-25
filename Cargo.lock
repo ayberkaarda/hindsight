@@ -798,6 +798,7 @@ version = "0.1.0"
 dependencies = [
  "hs-record",
  "hs-vm",
+ "hs-wasi",
  "tempfile",
  "thiserror",
  "wat",

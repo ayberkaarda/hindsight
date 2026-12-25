@@ -180,7 +180,7 @@ impl<'r> Timeline<'r> {
 }
 
 /// Bytes of a state, about.
-pub(crate) fn size(replay: &Replay<'_>) -> usize {
+fn size(replay: &Replay<'_>) -> usize {
     let store = &replay.program.machine.store;
     let memories = (0..store.memories() as u32).filter_map(|address| store.memory(address));
     let stack = store.limits().stack_slots as usize * 8;

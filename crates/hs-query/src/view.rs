@@ -41,7 +41,9 @@ pub fn frames(program: &Program) -> Vec<Position> {
             });
         }
         if index > 0 {
-            (pc, base) = (frame.return_pc - 1, frame.return_base);
+            // A state from a damaged file can say that the call is before the
+            // first instruction.
+            (pc, base) = (frame.return_pc.saturating_sub(1), frame.return_base);
         }
     }
     all.reverse();

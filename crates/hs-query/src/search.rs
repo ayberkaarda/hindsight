@@ -2,15 +2,16 @@
 //!
 //! A search takes the segments one after the other, away from the start of the
 //! search, and skips those in which nothing can be found. Each of the others
-//! is replayed from the snapshot before it. If the first one gives no result,
-//! several are replayed at the same time.
+//! is replayed from the snapshot before it, a few at the same time.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
-use hs_record::{Recording, Replay};
+use hs_record::{Recording, Replay, Segment};
+use hs_vm::WASM_PAGE;
 
-use crate::timeline::{SLICE, size};
+use crate::timeline::SLICE;
 use crate::watch::{Direction, Found, Outcome};
 use crate::{Cancel, QueryError, Timeline, Watch};
 
@@ -27,6 +28,7 @@ pub struct Answer {
 
 /// Most bytes of the states that are replayed at the same time.
 const BUDGET: usize = 2 << 30;
+const MOST_THREADS: usize = 4;
 
 impl Timeline<'_> {
     /// The last instruction before the state at tick `before` that fulfils the
@@ -79,7 +81,7 @@ fn check_range(recording: &Recording, tick: u64) -> Result<(), QueryError> {
 fn search(
     recording: &Recording,
     watch: &Watch,
-    order: impl Iterator<Item = usize>,
+    order: impl Iterator<Item = usize> + Send,
     direction: Direction,
     range: (u64, u64),
     cancel: &Cancel,
@@ -90,65 +92,61 @@ fn search(
         answer.skipped = order.count();
         return Ok(answer);
     }
-    let threads = thread::available_parallelism().map_or(1, usize::from).min(8);
-    let mut together = 1;
-    let mut most = threads;
-    let mut order = order.peekable();
-    while order.peek().is_some() {
-        cancel.check()?;
-        let mut batch = Vec::new();
-        while batch.len() < together {
-            let Some(index) = order.next() else { break };
-            if recording.segment(index).is_some_and(|segment| watch.misses(segment)) {
-                answer.skipped += 1;
-            } else {
-                batch.push(index);
-            }
-        }
-        // Position in the batch of the nearest result
-        let nearest = AtomicUsize::new(usize::MAX);
-        let scan = |position: usize, index: usize| {
-            let stop = || nearest.load(Ordering::Relaxed) < position;
-            let result = scan(recording, watch, index, direction, range, cancel, stop);
-            if matches!(result, Ok((Found::At(_) | Found::Gone, _))) {
-                nearest.fetch_min(position, Ordering::Relaxed);
-            }
-            result
-        };
-        let results: Vec<_> = if let [index] = batch[..] {
-            vec![scan(0, index)]
-        } else {
-            thread::scope(|scope| {
-                let scan = &scan;
-                let workers: Vec<_> = batch
-                    .iter()
-                    .enumerate()
-                    .map(|(position, index)| scope.spawn(move || scan(position, *index)))
-                    .collect();
-                workers
-                    .into_iter()
-                    .map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-                    .collect()
-            })
-        };
-        answer.scanned += results.len();
-        for result in results {
-            let (found, size) = result?;
-            match found {
-                Found::At(tick) => {
-                    answer.tick = Some(tick);
-                    return Ok(answer);
+    // Each thread takes the next segment. A result ends all work on segments
+    // that are further away.
+    let queue = Mutex::new((order.enumerate(), &mut answer));
+    let nearest = AtomicUsize::new(usize::MAX);
+    let work = || {
+        let mut results = Vec::new();
+        loop {
+            let (position, index) = {
+                let mut queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
+                let (order, answer) = &mut *queue;
+                let Some((position, index)) = order.next() else { return results };
+                if nearest.load(Ordering::Relaxed) < position {
+                    return results;
                 }
-                Found::Gone => return Ok(answer),
-                Found::Nothing => most = threads.min((BUDGET / size).max(1)),
+                if recording.segment(index).is_some_and(|segment| watch.misses(segment)) {
+                    answer.skipped += 1;
+                    continue;
+                }
+                answer.scanned += 1;
+                (position, index)
+            };
+            let stop = || nearest.load(Ordering::Relaxed) < position;
+            let found = scan(recording, watch, index, direction, range, cancel, stop);
+            // An error counts like a result: only what is nearer can still
+            // answer the question.
+            if !matches!(found, Ok(Found::Nothing)) {
+                nearest.fetch_min(position, Ordering::Relaxed);
+                results.push((position, found));
             }
         }
-        together = (together * 2).min(most);
+    };
+    let results: Vec<_> = thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads(recording)).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    if let Some((_, found)) = results.into_iter().min_by_key(|(position, _)| *position)
+        && let Found::At(tick) = found?
+    {
+        answer.tick = Some(tick);
     }
     Ok(answer)
 }
 
-/// Replays one segment. Also returns the size of its last state.
+/// Number of segments that can be replayed at the same time.
+fn threads(recording: &Recording) -> usize {
+    let memory = |segment: &Segment| segment.memory_pages.iter().map(|size| *size as usize * WASM_PAGE).sum();
+    let memory: usize = recording.segments().map(memory).max().unwrap_or(0);
+    let size = memory + recording.meta().limits.stack_slots as usize * 8 + (1 << 20);
+    thread::available_parallelism().map_or(1, usize::from).min(MOST_THREADS).min(BUDGET / size).max(1)
+}
+
+/// Replays one segment.
 fn scan(
     recording: &Recording,
     watch: &Watch,
@@ -157,13 +155,13 @@ fn scan(
     (from, end): (u64, u64),
     cancel: &Cancel,
     stop: impl Fn() -> bool,
-) -> Result<(Found, usize), QueryError> {
+) -> Result<Found, QueryError> {
     let mut replay = Replay::new(recording);
     if let Some(before) = index.checked_sub(1) {
         replay.restore(before)?;
     }
     let end = recording.segment(index).map_or(end, |segment| segment.end.min(end));
-    let found = watch.search(recording.module(), direction, from, |run| -> Outcome {
+    watch.search(recording.module(), direction, from, |run| -> Outcome {
         let mut found = Found::Nothing;
         while replay.tick() < end {
             cancel.check()?;
@@ -178,6 +176,5 @@ fn scan(
             }
         }
         Ok(found)
-    })?;
-    Ok((found, size(&replay)))
+    })
 }
