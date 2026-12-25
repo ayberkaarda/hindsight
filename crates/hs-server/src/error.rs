@@ -81,6 +81,8 @@ codes! {
     SharedBytes UNPROCESSABLE_ENTITY "error.sharedBytes",
     /// The value is not in one place.
     NoPlace UNPROCESSABLE_ENTITY "error.noPlace",
+    /// The value is in a local or global of the module.
+    NotInMemory UNPROCESSABLE_ENTITY "error.notInMemory",
     /// This call of the function does not write the variable before.
     NotWritten NOT_FOUND "error.notWritten",
     /// Nothing writes the variable afterwards.
@@ -177,6 +179,7 @@ impl From<SessionError> for ApiError {
                 .with("address", format!("{address:#x}"))
                 .with("length", length),
             E::NoPlace { path, tick } => new(ErrorCode::NoPlace).with("path", path).with("tick", tick),
+            E::NotInMemory => new(ErrorCode::NotInMemory),
             E::NotWritten { path, found } => {
                 new(ErrorCode::NotWritten).with("path", path).with("tick", found)
             }

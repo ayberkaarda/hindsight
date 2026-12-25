@@ -57,6 +57,8 @@ struct Shared {
     /// Nothing while the file is being opened
     file: watch::Receiver<Option<Result<Arc<Opened>, ApiError>>>,
     running: api::Running,
+    /// Becomes true when the server stops
+    stopping: watch::Sender<bool>,
 }
 
 /// A recording that can be asked.
@@ -104,6 +106,7 @@ impl Server {
                 address,
                 file: open(recording, sources),
                 running: api::Running::default(),
+                stopping: watch::Sender::new(false),
             }),
         })
     }
@@ -122,6 +125,11 @@ impl Server {
     /// Returns [`ServerError::Serve`] if the connection loop fails.
     pub async fn run(self, stop: impl Future<Output = ()> + Send + 'static) -> Result<(), ServerError> {
         tracing::debug!(address = %self.shared.address, "serving");
+        let shared = Arc::clone(&self.shared);
+        let stop = async move {
+            stop.await;
+            shared.stopping.send_replace(true);
+        };
         axum::serve(self.listener, router(self.shared))
             .with_graceful_shutdown(stop)
             .await
@@ -138,7 +146,7 @@ fn open(
     };
     let (send, receive) = watch::channel(None);
     tokio::task::spawn_blocking(move || {
-        let result = Session::open(&path, sources).map_err(|error| {
+        let result = Session::open(&path, &sources).map_err(|error| {
             tracing::error!(%error, "the recording cannot be opened");
             ApiError::from(&error)
         });

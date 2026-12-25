@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use hs_query::{Cancel, Position, Scene, Timeline, Watch, frames};
-use hs_session::{Call, Direction, Session, Sources, Step, Subject, calls, printable};
+use hs_session::{Call, Direction, Session, SessionError, Sources, Step, Subject, calls, printable};
 use hs_symbols::{Symbols, Variable};
 use hs_vm::{Module, ValType};
 
@@ -163,7 +163,7 @@ pub(crate) fn state(options: &State) -> Result<(), CliError> {
 
 /// Opens a recording. The text of the source files is not needed here.
 fn session(path: &Path) -> Result<Session, CliError> {
-    Ok(Session::new(open(path)?, Sources::default()))
+    Ok(Session::new(open(path)?, &Sources::default()))
 }
 
 /// The function, its line and its instruction.
@@ -227,6 +227,11 @@ pub(crate) fn find(options: &Find) -> Result<(), CliError> {
             (false, true) => Step::Out,
         };
         let found = session.step(&mut timeline, step, &[], tick, &cancel)?;
+        if target.caller {
+            let caller = found.tick.ok_or(SessionError::NoFrame(tick))?;
+            eprintln!("{} segments replayed, {} skipped", found.replayed.len(), found.skipped);
+            return show(&session, &mut timeline, caller);
+        }
         return show(&session, &mut timeline, found.tick.ok_or_else(none)?);
     }
     let subject = if let Some((start, length)) = target.memory {
@@ -261,8 +266,8 @@ pub(crate) fn find(options: &Find) -> Result<(), CliError> {
             true if tick >= recording.end() => {
                 return Err(CliError::Question("nothing comes after the end of the recording".to_owned()));
             }
-            true => session.after(&mut timeline, &watch, tick, &cancel)?,
-            false => timeline.last(&watch, tick, &cancel)?,
+            true => session.after(&mut timeline, &watch, tick, &cancel)?.into(),
+            false => timeline.last(&watch, tick, &cancel)?.into(),
         }
     };
     eprintln!("{} segments replayed, {} skipped", answer.replayed.len(), answer.skipped);

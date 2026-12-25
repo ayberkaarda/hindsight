@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router, middleware};
 use hs_query::{Cancel, Timeline};
@@ -160,7 +162,17 @@ pub(crate) fn routes(shared: &Arc<Shared>) -> Router<Arc<Shared>> {
         .route("/progress/{id}", get(progress))
         .fallback(async || ApiError::new(ErrorCode::UnknownEndpoint))
         .method_not_allowed_fallback(async || ApiError::new(ErrorCode::UnknownEndpoint))
+        .layer(middleware::from_fn_with_state(Arc::clone(shared), until_stop))
         .layer(middleware::from_fn_with_state(Arc::clone(shared), guard::with_token))
+}
+
+/// Gives up all work when the server stops.
+async fn until_stop(State(shared): State<Arc<Shared>>, request: Request, next: Next) -> Response {
+    let mut stopping = shared.stopping.subscribe();
+    tokio::select! {
+        response = next.run(request) => response,
+        _ = stopping.wait_for(|stopping| *stopping) => ApiError::new(ErrorCode::Cancelled).into_response(),
+    }
 }
 
 /// Waits until the file is open.
@@ -243,9 +255,7 @@ async fn jump(
     let _entry = shared.running.add(&id, cancel.clone())?;
     let work = move |session: &Session, timeline: &mut Timeline<'_>, cancel: &_| match action {
         Action::Step { step, breakpoints } => session.step(timeline, step, &breakpoints, tick, cancel),
-        Action::Ask { subject, direction } => {
-            session.ask(timeline, &subject, direction, tick, cancel).map(JumpView::from)
-        }
+        Action::Ask { subject, direction } => session.ask(timeline, &subject, direction, tick, cancel),
     };
     opened.questions.run(cancel, work).await.map(Json)
 }

@@ -5,17 +5,25 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use tower::ServiceExt;
 
-use hs_session::Sources;
+use hs_session::{Session, Sources};
+use tokio::sync::watch;
 
 use crate::api::Running;
-use crate::{Shared, Token, open, router};
+use crate::worker::Worker;
+use crate::{ErrorCode, Shared, Token, open, router};
 
 const HOST: &str = "127.0.0.1:4000";
 
 fn shared() -> Arc<Shared> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 4000));
     let file = open(None, Sources::default());
-    Arc::new(Shared { token: Token::random().unwrap(), address, file, running: Running::default() })
+    Arc::new(Shared {
+        token: Token::random().unwrap(),
+        address,
+        file,
+        running: Running::default(),
+        stopping: watch::Sender::new(false),
+    })
 }
 
 async fn ask(shared: &Arc<Shared>, path: &str, headers: &[(&str, &str)]) -> (StatusCode, String) {
@@ -265,4 +273,40 @@ async fn a_dropped_request_ends_its_work() {
     assert_eq!((status, &jump["reached"]), (StatusCode::OK, &"found".into()));
     let (done, total) = cancel.progress();
     assert!(done < total, "the search went on to its end");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_stops_gives_up_its_work() {
+    let (_folder, shared) = with_recording(100_000_000).await;
+    assert_eq!(json(&shared, "/api/recording", None).await.0, StatusCode::OK);
+    let body = r#"{"id":"slow","tick":1,"action":{"kind":"ask","direction":"forward",
+        "subject":{"kind":"memory","start":80,"length":1}}}"#;
+    let slow = {
+        let shared = Arc::clone(&shared);
+        tokio::spawn(async move { json(&shared, "/api/jump", Some(body)).await })
+    };
+    let cancel = loop {
+        if let Some(cancel) = shared.running.get("slow") {
+            break cancel;
+        }
+        assert!(!slow.is_finished(), "the question was too fast for this test");
+        tokio::task::yield_now().await;
+    };
+    shared.stopping.send_replace(true);
+    assert_eq!(slow.await.unwrap().1["code"], "cancelled");
+    assert!(cancel.check().is_err());
+}
+
+#[tokio::test]
+async fn a_worker_survives_a_mistake() {
+    let (folder, _shared) = with_recording(10).await;
+    let session = Session::open(&folder.path().join("count.hsr"), &Sources::default()).unwrap();
+    let worker = Worker::start("test", Arc::new(session)).unwrap();
+    let result =
+        worker.run(hs_query::Cancel::default(), |_, _, _| -> Result<(), _> { panic!("a mistake") }).await;
+    assert_eq!(result.unwrap_err().code, ErrorCode::Internal);
+    let work = |session: &Session, timeline: &mut hs_query::Timeline<'_>, cancel: &hs_query::Cancel| {
+        session.state(timeline, 3, cancel)
+    };
+    assert_eq!(worker.run(hs_query::Cancel::default(), work).await.unwrap().tick, 3);
 }
