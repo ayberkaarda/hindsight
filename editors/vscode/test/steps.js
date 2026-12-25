@@ -44,10 +44,11 @@ exports.run = async () => {
   // The editor needs a moment to select the stopped function.
   await new Promise((resolve) => setTimeout(resolve, 1000));
 
-  const [reason, name, back] = await stop(press("stepBack"));
-  assert.deepStrictEqual([reason, name], ["step", "largest_gap"]);
-  assert(back < line("llabs("));
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  // The program failed in the middle of a line, so the first step leads to its beginning.
+  for (const text of ["llabs(", "account = account->next)"]) {
+    assert.deepStrictEqual(await stop(press("stepBack")), ["step", "largest_gap", line(text)]);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
   const breakpoint = ["breakpoint", "main", position.line + 1];
   assert.deepStrictEqual(await stop(press("reverseContinue")), breakpoint);
   await vscode.debug.stopDebugging();
