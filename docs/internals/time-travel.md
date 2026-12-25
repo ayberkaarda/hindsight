@@ -33,9 +33,11 @@ A write counts even if the value stays the same. Bytes written by a host functio
 
 The probe is a type parameter of the interpreter. Without a probe the compiler removes it.
 
+The index of a recording is trusted here. `hindsight replay --verify` compares it with a complete run; do that first with a file from someone else.
+
 ## Correctness
 
-`crates/hs-query/tests/queries.rs` compares both directions of every condition with a slow answer on random programs. The slow way knows nothing about instructions. Before each step it fills the memory, the globals and the locals with patterns, executes one instruction, and looks for what does not hold its pattern any more. It does this with three patterns, so it also finds a write that keeps the old value.
+`crates/hs-query/tests/queries.rs` compares both directions of every condition with a slow answer on random programs. The programs call themselves, grow their memory, and end by returning, by a trap, by an exit, or in the middle of a cut file. The slow way knows nothing about instructions. Before each step it fills the memory, the globals and the locals with patterns, executes one instruction, and looks for what does not hold its pattern any more. It does this with three patterns, so it also finds a write that keeps the old value.
 
 ## Measurements
 

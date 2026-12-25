@@ -21,3 +21,4 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-25 | A write counts even if the value stays the same. | The question is which instruction wrote the bytes, and a wrong value is often written twice. |
 | 2026-12-25 | The call writes the parameters of a function, and its first instruction writes zero to the other locals. | So every local has an origin, and a search never leaves the call it belongs to. |
 | 2026-12-25 | Snapshots stay 50 to 400 million instructions apart until the compiler exists. | Closer snapshots double the file. The compiler will shorten the way from a snapshot to the target instead. |
+| 2026-12-25 | `find --offset` refuses an offset whose instruction became part of another one. | The next instruction can be in another branch, so taking it would be a guess. |
