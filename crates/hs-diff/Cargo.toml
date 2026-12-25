@@ -10,9 +10,11 @@ publish.workspace = true
 
 [dependencies]
 arbitrary.workspace = true
+hs-jit.workspace = true
 hs-vm.workspace = true
 wasm-encoder.workspace = true
 wasm-smith.workspace = true
+wasmi.workspace = true
 wasmtime.workspace = true
 
 [lints]

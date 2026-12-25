@@ -105,6 +105,7 @@ jobs:
           for file in there/recordings/*.hsr; do
             echo "$file"
             here/debug/hindsight replay --verify "$file"
+            here/debug/hindsight replay --verify --interpret "$file"
             count=$((count + 1))
           done
           test "$count" -ge 6
