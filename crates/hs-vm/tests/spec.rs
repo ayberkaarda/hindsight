@@ -22,14 +22,11 @@ use wast::token::Id;
 use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, WastRet, Wat};
 
 /// Single directives that cannot pass, with the reason. All others must.
-const EXCEPTIONS: [(&str, &[usize], &str); 5] = [
-    ("2.0/binary", &[145, 165, 184, 203, 242, 261, 279, 297], LONGER),
-    ("2.0/binary-leb128", &[217, 225], LONGER),
+const EXCEPTIONS: [(&str, &[usize], &str); 3] = [
     ("3.0/linking0", &[42], OTHER_MODULE),
     ("3.0/load1", &[25, 26, 27, 28, 29], OTHER_MODULE),
     ("3.0/utf8-invalid-encoding", &[210], "a stricter parser of the text format, which is a test tool here"),
 ];
-const LONGER: &str = "the refusal of a longer number encoding that WebAssembly 3.0 allows";
 const OTHER_MODULE: &str = "the result of a skipped module (multi memory)";
 
 /// Why a directive did not pass.
@@ -88,11 +85,11 @@ impl Runner {
             ("global_f64", F64, 666.6_f64.to_bits()),
         ];
         for (name, value, bits) in globals {
-            spectest.insert(name, store.add_global(GlobalType { value, mutable: false }, bits));
+            spectest.insert(name, store.add_global(GlobalType { value, mutable: false }, bits).unwrap());
         }
         let table = TableType { element: FuncRef, initial: 10, maximum: Some(20) };
-        spectest.insert("table", store.add_table(table));
-        spectest.insert("memory", store.add_memory(MemoryType { initial: 1, maximum: Some(2) }));
+        spectest.insert("table", store.add_table(table).unwrap());
+        spectest.insert("memory", store.add_memory(MemoryType { initial: 1, maximum: Some(2) }).unwrap());
         Self {
             machine: Machine::new(store),
             spectest,
@@ -150,7 +147,7 @@ impl Runner {
             // Small steps check that a run can be interrupted anywhere.
             match self.machine.run(self.machine.tick() + 1000) {
                 Exit::Limit => {}
-                Exit::Host(_) => self.machine.finish_host_call(&[]),
+                Exit::Host(_) => self.machine.finish_host_call(&[]).unwrap(),
                 Exit::Finished => return Ok(Ok(self.machine.results(results).to_vec())),
                 Exit::Trapped(trap) => return Ok(Err(trap)),
             }

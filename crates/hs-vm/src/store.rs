@@ -1,5 +1,6 @@
 //! Instances of modules and everything they share.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::Trap;
@@ -12,7 +13,7 @@ use crate::module::{
 /// everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Largest memory, in pages of 64 KiB
+    /// Largest size of all memories together, in pages of 64 KiB
     pub memory_pages: u32,
     /// Largest number of entries in all tables together
     pub table_entries: u32,
@@ -50,6 +51,9 @@ pub enum LinkError {
     /// The module asks for more memory or table entries than allowed.
     #[error("the module needs more {0} than the limit allows")]
     Limit(&'static str),
+    /// A reference to a function that does not exist.
+    #[error("unknown function reference")]
+    Reference,
     /// A data or element segment does not fit.
     #[error(transparent)]
     Trap(#[from] Trap),
@@ -92,6 +96,21 @@ pub(crate) struct Table {
     pub ty: TableType,
 }
 
+impl Table {
+    /// Adds entries and returns the old size, or nothing if the table would
+    /// exceed its maximum or use more than the `free` entries.
+    pub(crate) fn grow(&mut self, count: u32, value: u64, free: &mut u32) -> Option<u32> {
+        let old = self.entries.len() as u32;
+        let new = old.checked_add(count)?;
+        if self.ty.maximum.is_some_and(|maximum| new > maximum) {
+            return None;
+        }
+        *free = free.checked_sub(count)?;
+        self.entries.resize(new as usize, value);
+        Some(old)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Global {
     pub value: u64,
@@ -113,10 +132,16 @@ pub(crate) struct Instance {
 }
 
 /// All instances with their functions, tables, memories and globals.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Store {
     pub(crate) limits: Limits,
+    /// Pages that memories can still take
+    pub(crate) free_pages: u32,
+    /// Entries that tables can still take
+    pub(crate) free_entries: u32,
     pub(crate) types: Vec<FuncType>,
+    /// Positions in `types`. The order of the map is never used.
+    type_numbers: HashMap<FuncType, u32>,
     pub(crate) funcs: Vec<Func>,
     pub(crate) tables: Vec<Table>,
     pub(crate) memories: Vec<Memory>,
@@ -128,7 +153,18 @@ impl Store {
     /// An empty store.
     #[must_use]
     pub fn new(limits: Limits) -> Self {
-        Self { limits, ..Self::default() }
+        Self {
+            limits,
+            free_pages: limits.memory_pages,
+            free_entries: limits.table_entries,
+            types: Vec::new(),
+            type_numbers: HashMap::new(),
+            funcs: Vec::new(),
+            tables: Vec::new(),
+            memories: Vec::new(),
+            globals: Vec::new(),
+            instances: Vec::new(),
+        }
     }
 
     /// The limits given at the start.
@@ -138,11 +174,45 @@ impl Store {
     }
 
     fn intern(&mut self, ty: &FuncType) -> u32 {
-        let known = self.types.iter().position(|other| other == ty);
-        known.unwrap_or_else(|| {
-            self.types.push(ty.clone());
-            self.types.len() - 1
-        }) as u32
+        if let Some(known) = self.type_numbers.get(ty) {
+            return *known;
+        }
+        let number = self.types.len() as u32;
+        self.types.push(ty.clone());
+        self.type_numbers.insert(ty.clone(), number);
+        number
+    }
+
+    /// Brings a value from outside the machine into the form of its type: the
+    /// upper half of 32-bit values is zero. Nothing if it refers to a function
+    /// that does not exist.
+    pub(crate) fn admit(&self, ty: ValType, value: u64) -> Option<u64> {
+        match ty {
+            ValType::I32 | ValType::F32 => Some(u64::from(value as u32)),
+            ValType::I64 | ValType::F64 | ValType::ExternRef => Some(value),
+            ValType::FuncRef => (value <= self.funcs.len() as u64).then_some(value),
+        }
+    }
+
+    /// The same for a list. Nothing if the number of values is wrong.
+    pub(crate) fn admit_all(&self, types: &[ValType], values: &[u64]) -> Option<Vec<u64>> {
+        if types.len() != values.len() {
+            return None;
+        }
+        types.iter().zip(values).map(|(ty, value)| self.admit(*ty, *value)).collect()
+    }
+
+    fn new_table(&mut self, ty: TableType, value: u64) -> Result<u32, LinkError> {
+        self.free_entries =
+            self.free_entries.checked_sub(ty.initial).ok_or(LinkError::Limit("table entries"))?;
+        self.tables.push(Table { entries: vec![value; ty.initial as usize], ty });
+        Ok(self.tables.len() as u32 - 1)
+    }
+
+    fn new_memory(&mut self, ty: MemoryType) -> Result<u32, LinkError> {
+        self.free_pages = self.free_pages.checked_sub(ty.initial).ok_or(LinkError::Limit("memory"))?;
+        self.memories.push(Memory::new(ty));
+        Ok(self.memories.len() as u32 - 1)
     }
 
     /// Adds a function that the caller of the machine executes.
@@ -153,21 +223,33 @@ impl Store {
     }
 
     /// Adds a table of null references.
-    pub fn add_table(&mut self, ty: TableType) -> Extern {
-        self.tables.push(Table { entries: vec![0; ty.initial as usize], ty });
-        Extern::Table(self.tables.len() as u32 - 1)
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LinkError::Limit`] if too few entries are left.
+    pub fn add_table(&mut self, ty: TableType) -> Result<Extern, LinkError> {
+        self.new_table(ty, 0).map(Extern::Table)
     }
 
     /// Adds a memory of zeros.
-    pub fn add_memory(&mut self, ty: MemoryType) -> Extern {
-        self.memories.push(Memory::new(ty, self.limits.memory_pages));
-        Extern::Memory(self.memories.len() as u32 - 1)
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LinkError::Limit`] if too few pages are left.
+    pub fn add_memory(&mut self, ty: MemoryType) -> Result<Extern, LinkError> {
+        self.new_memory(ty).map(Extern::Memory)
     }
 
     /// Adds a global.
-    pub fn add_global(&mut self, ty: GlobalType, value: u64) -> Extern {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LinkError::Reference`] if the value refers to a function that
+    /// does not exist.
+    pub fn add_global(&mut self, ty: GlobalType, value: u64) -> Result<Extern, LinkError> {
+        let value = self.admit(ty.value, value).ok_or(LinkError::Reference)?;
         self.globals.push(Global { value, ty });
-        Extern::Global(self.globals.len() as u32 - 1)
+        Ok(Extern::Global(self.globals.len() as u32 - 1))
     }
 
     /// Creates an instance and fills its tables and memory. The start function
@@ -219,12 +301,10 @@ impl Store {
         }
         for (ty, init) in &module.tables {
             let value = self.evaluate(&instance, *init);
-            instance.tables.push(self.tables.len() as u32);
-            self.tables.push(Table { entries: vec![value; ty.initial as usize], ty: *ty });
+            instance.tables.push(self.new_table(*ty, value)?);
         }
         if let Some(ty) = module.memory {
-            instance.memory = Some(self.memories.len() as u32);
-            self.memories.push(Memory::new(ty, self.limits.memory_pages));
+            instance.memory = Some(self.new_memory(ty)?);
         }
         for segment in &module.elements {
             let items = segment.items.iter().map(|item| self.evaluate(&instance, *item)).collect();
@@ -236,13 +316,13 @@ impl Store {
         Ok(number)
     }
 
+    /// Refuses a module before anything of it is created.
     fn check_limits(&self, module: &Module) -> Result<(), LinkError> {
-        if module.memory.is_some_and(|memory| memory.initial > self.limits.memory_pages) {
+        if module.memory.is_some_and(|memory| memory.initial > self.free_pages) {
             return Err(LinkError::Limit("memory"));
         }
-        let used = self.tables.iter().map(|table| table.entries.len() as u64).sum::<u64>();
         let new = module.tables.iter().map(|(ty, _)| u64::from(ty.initial)).sum::<u64>();
-        if used + new > u64::from(self.limits.table_entries) {
+        if new > u64::from(self.free_entries) {
             return Err(LinkError::Limit("table entries"));
         }
         Ok(())

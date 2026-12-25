@@ -4,7 +4,10 @@
 
 use std::sync::Arc;
 
-use hs_vm::{Exit, Extern, FuncType, Limits, LinkError, Machine, Module, ModuleError, Store, Trap, ValType};
+use hs_vm::{
+    CallError, Exit, Extern, FuncType, GlobalType, Limits, LinkError, Machine, MemoryType, Module,
+    ModuleError, Store, TableType, Trap, ValType,
+};
 
 fn module(text: &str) -> Arc<Module> {
     Arc::new(Module::new(&wat::parse_str(text).unwrap()).unwrap())
@@ -115,7 +118,12 @@ fn a_host_call_waits_for_its_result() {
     assert_eq!((call.id, machine.host_arguments(2)), (42, &[2, 3][..]));
     let tick = machine.tick();
     assert_eq!(machine.run(u64::MAX), Exit::Host(call), "waits until the call is finished");
-    machine.finish_host_call(&[5]);
+    for wrong in [&[][..], &[5, 6]] {
+        assert_eq!(machine.finish_host_call(wrong), Err(CallError::Values(call.func)));
+    }
+    // The upper half of a 32-bit value has no meaning and must not stay.
+    machine.finish_host_call(&[7 << 32 | 5]).unwrap();
+    assert_eq!(machine.finish_host_call(&[5]), Err(CallError::NotWaiting));
     assert_eq!(machine.tick(), tick + 1);
     assert_eq!(machine.run(u64::MAX), Exit::Finished);
     assert_eq!(machine.results(1), [50]);
@@ -154,4 +162,97 @@ fn a_frame_has_at_most_65535_slots() {
     .replace("(module", "(module (memory 1)");
     let error = Module::new(&wat::parse_str(text).unwrap()).unwrap_err();
     assert_eq!(error, ModuleError::FrameTooLarge { function: 0 });
+}
+
+#[test]
+fn a_limit_in_the_past_executes_nothing() {
+    let mut machine = started("(module (func (export \"f\") (loop (br 0))))", "f", &[], Limits::default());
+    assert_eq!(machine.run(10), Exit::Limit);
+    for limit in [0, 5, 10] {
+        assert_eq!(machine.run(limit), Exit::Limit);
+        assert_eq!(machine.tick(), 10);
+    }
+}
+
+#[test]
+fn values_from_outside_are_checked() {
+    let text = "(module (table 1 funcref)
+        (func (export \"f\") (param funcref) (table.set (i32.const 0) (local.get 0)) (call_indirect (i32.const 0)))
+        (func (export \"id\") (param i32) (result i32) (local.get 0)))";
+    let mut store = Store::new(Limits::default());
+    let instance = store.instantiate(&module(text), &[]).unwrap();
+    let ty = GlobalType { value: ValType::FuncRef, mutable: false };
+    assert_eq!(store.add_global(ty, 3), Err(LinkError::Reference));
+    assert!(store.add_global(ty, 2).is_ok());
+    let Some(Extern::Func(id)) = store.export(instance, "id") else { panic!("no function") };
+    let mut machine = Machine::new(store);
+    assert_eq!(machine.call(0, &[999]), Err(CallError::Values(0)));
+    assert_eq!(machine.call(0, &[]), Err(CallError::Values(0)));
+    machine.call(id, &[u64::MAX]).unwrap();
+    assert_eq!(machine.run(u64::MAX), Exit::Finished);
+    assert_eq!(machine.results(1), [0xffff_ffff]);
+}
+
+#[test]
+fn memory_and_table_limits_count_all_instances() {
+    let text = "(module (memory 2) (table 10 funcref) (func (export \"f\") (result i32 i32)
+        (memory.grow (i32.const 1)) (table.grow (ref.null func) (i32.const 1))))";
+    let limits = Limits { memory_pages: 5, table_entries: 21, ..Limits::default() };
+    let mut store = Store::new(limits);
+    let first = store.instantiate(&module(text), &[]).unwrap();
+    store.instantiate(&module(text), &[]).unwrap();
+    assert_eq!(store.instantiate(&module(text), &[]), Err(LinkError::Limit("memory")));
+    let one = MemoryType { initial: 2, maximum: None };
+    assert_eq!(store.add_memory(one), Err(LinkError::Limit("memory")));
+    let table = TableType { element: ValType::FuncRef, initial: 2, maximum: None };
+    assert_eq!(store.add_table(table), Err(LinkError::Limit("table entries")));
+    let Some(Extern::Func(func)) = store.export(first, "f") else { panic!("no function") };
+    let mut machine = Machine::new(store);
+    for expected in [[2, 10], [u64::from(u32::MAX); 2]] {
+        machine.call(func, &[]).unwrap();
+        assert_eq!(machine.run(u64::MAX), Exit::Finished);
+        assert_eq!(machine.results(2), expected);
+    }
+}
+
+#[test]
+fn small_files_stay_small_in_memory() {
+    // 50,000 locals in eight bytes, two thousand times
+    let mut bytes = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\xd2\x0f\xd0\x0f".to_vec();
+    bytes.extend([0; 2000]);
+    let body = [6, 1, 0xd0, 0x86, 3, 0x7f, 0x0b];
+    let size = 2 + 2000 * body.len();
+    bytes.extend([10, (size & 0x7f) as u8 | 0x80, (size >> 7) as u8, 0xd0, 0x0f]);
+    bytes.extend(body.repeat(2000));
+    let module = Module::new(&bytes).unwrap();
+    assert_eq!(module.functions().len(), 2000);
+    for function in module.functions() {
+        assert_eq!(function.locals, [(50_000, ValType::I32)]);
+    }
+    assert_eq!(module.functions()[0].local_types().count(), 50_000);
+}
+
+#[test]
+fn encodings_of_other_features_are_refused() {
+    let refused = [
+        // i32.load with the number of a memory
+        &[0x41, 0, 0x28, 0x42, 0, 0, 0x1a, 0x0b][..],
+        // memory.size with a long zero
+        &[0x3f, 0x80, 0, 0x1a, 0x0b],
+    ];
+    for code in refused {
+        let mut bytes = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x05\x03\x01\0\x01".to_vec();
+        let size = code.len() as u8 + 1;
+        bytes.extend([10, size + 2, 1, size, 0]);
+        bytes.extend(code);
+        assert!(Module::new(&bytes).is_err(), "{code:x?}");
+    }
+}
+
+#[test]
+fn too_many_tables_are_refused() {
+    let tables = |count| wat::parse_str(format!("(module {})", "(table 0 funcref)".repeat(count))).unwrap();
+    assert!(Module::new(&tables(100)).is_ok());
+    let Err(ModuleError::Unsupported { feature, .. }) = Module::new(&tables(101)) else { panic!("accepted") };
+    assert_eq!(feature, "more than 100 tables");
 }

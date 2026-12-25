@@ -16,26 +16,19 @@ pub struct Memory {
     /// One entry for each tracked page: 1 if it was written since the last
     /// call of [`Memory::clear_written`].
     written: Vec<u8>,
-    declared_maximum: Option<u32>,
-    limit: u32,
+    maximum: Option<u32>,
 }
 
 impl Memory {
-    /// A memory of the initial size. `limit` is the largest number of pages it
-    /// can reach, whatever the module declares.
-    pub(crate) fn new(ty: MemoryType, limit: u32) -> Self {
+    /// A memory of the initial size.
+    pub(crate) fn new(ty: MemoryType) -> Self {
         let size = ty.initial as usize * WASM_PAGE;
-        Self {
-            bytes: vec![0; size],
-            written: vec![0; size >> SHIFT],
-            declared_maximum: ty.maximum,
-            limit: ty.maximum.map_or(limit, |maximum| maximum.min(limit)),
-        }
+        Self { bytes: vec![0; size], written: vec![0; size >> SHIFT], maximum: ty.maximum }
     }
 
     /// The type that an import is compared with.
     pub(crate) fn ty(&self) -> MemoryType {
-        MemoryType { initial: self.pages(), maximum: self.declared_maximum }
+        MemoryType { initial: self.pages(), maximum: self.maximum }
     }
 
     /// All bytes.
@@ -50,11 +43,15 @@ impl Memory {
         (self.bytes.len() / WASM_PAGE) as u32
     }
 
-    /// Adds pages and returns the old size, or nothing if the limit is
-    /// exceeded.
-    pub(crate) fn grow(&mut self, pages: u32) -> Option<u32> {
+    /// Adds pages and returns the old size, or nothing if the memory would
+    /// exceed its maximum or use more than the `free` pages.
+    pub(crate) fn grow(&mut self, pages: u32, free: &mut u32) -> Option<u32> {
         let old = self.pages();
-        let new = old.checked_add(pages).filter(|new| *new <= self.limit)?;
+        let new = old.checked_add(pages)?;
+        if self.maximum.is_some_and(|maximum| new > maximum) {
+            return None;
+        }
+        *free = free.checked_sub(pages)?;
         self.bytes.resize(new as usize * WASM_PAGE, 0);
         self.written.resize(self.bytes.len() >> SHIFT, 0);
         Some(old)

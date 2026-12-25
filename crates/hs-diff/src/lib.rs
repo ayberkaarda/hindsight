@@ -206,9 +206,11 @@ impl Own {
             .iter()
             .map(|import| match import.ty {
                 ExternType::Func(ty) => store.add_host_func(&module.types()[ty as usize], 0),
-                ExternType::Table(ty) => store.add_table(ty),
-                ExternType::Memory(ty) => store.add_memory(ty),
-                ExternType::Global(ty) => store.add_global(ty, import_value(ty.value, 5)),
+                ExternType::Table(ty) => store.add_table(ty).map_err(|error| error.to_string())?,
+                ExternType::Memory(ty) => store.add_memory(ty).map_err(|error| error.to_string())?,
+                ExternType::Global(ty) => {
+                    store.add_global(ty, import_value(ty.value, 5)).map_err(|error| error.to_string())?
+                }
             })
             .collect();
         let instance = match store.instantiate(module, &imports) {
@@ -247,7 +249,7 @@ impl Own {
                 Exit::Host(call) => {
                     let ty = self.machine.store.func_type(call.func).ok_or("unknown host function")?;
                     let results = host_results(self.machine.host_arguments(ty.params.len()), &ty.results);
-                    self.machine.finish_host_call(&results);
+                    self.machine.finish_host_call(&results).map_err(|error| error.to_string())?;
                 }
             }
         }

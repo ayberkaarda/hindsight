@@ -8,22 +8,21 @@ A directive is skipped only if its module uses a feature outside the supported s
 
 ## Version 2.0
 
-- Files: 148, of which 82 ran without a skipped directive
-- Passed directives: 28625
-- Skipped directives: 25379
+- Files: 148, of which 83 ran without a skipped directive
+- Passed directives: 28628
+- Skipped directives: 25376
 - Failed directives: 0
 
 | File | Passed | Skipped | Needs |
 |---|---:|---:|---|
-| align | 160 | 2 | multibyte array access |
-| binary | 128 | 8 | the refusal of a longer number encoding that WebAssembly 3.0 allows |
-| binary-leb128 | 89 | 2 | the refusal of a longer number encoding that WebAssembly 3.0 allows |
+| binary | 128 | 8 | multi memory |
+| binary-leb128 | 89 | 2 | 64-bit memory |
 | data | 59 | 2 | garbage collection |
 | elem | 96 | 2 | garbage collection |
 | global | 108 | 2 | garbage collection |
 | imports | 175 | 3 | multi memory |
 | memory | 86 | 2 | multi memory |
-| simd_address | 2 | 47 | SIMD |
+| simd_address | 3 | 46 | SIMD |
 | simd_align | 34 | 66 | SIMD |
 | simd_bit_shift | 15 | 237 | SIMD |
 | simd_bitwise | 0 | 169 | SIMD |
@@ -84,9 +83,9 @@ A directive is skipped only if its module uses a feature outside the supported s
 
 ## Version 3.0
 
-- Files: 259, of which 72 ran without a skipped directive
-- Passed directives: 34993
-- Skipped directives: 30433
+- Files: 259, of which 73 ran without a skipped directive
+- Passed directives: 35028
+- Skipped directives: 30398
 - Failed directives: 0
 
 | File | Passed | Skipped | Needs |
@@ -94,7 +93,6 @@ A directive is skipped only if its module uses a feature outside the supported s
 | address0 | 0 | 92 | multi memory |
 | address1 | 0 | 127 | multi memory |
 | address64 | 0 | 242 | 64-bit memory |
-| align | 163 | 2 | multibyte array access |
 | align0 | 0 | 5 | multi memory |
 | align64 | 46 | 111 | 64-bit memory |
 | array | 1 | 54 | garbage collection |
@@ -155,7 +153,7 @@ A directive is skipped only if its module uses a feature outside the supported s
 | local_init | 0 | 10 | function references |
 | local_tee | 97 | 1 | function references |
 | memory-multi | 0 | 6 | multi memory |
-| memory64 | 10 | 59 | 64-bit memory |
+| memory64 | 14 | 55 | 64-bit memory |
 | memory64-imports | 8 | 70 | 64-bit memory |
 | memory_copy0 | 0 | 29 | multi memory |
 | memory_copy1 | 0 | 14 | multi memory |
@@ -190,7 +188,7 @@ A directive is skipped only if its module uses a feature outside the supported s
 | return_call_indirect | 12 | 72 | function references; garbage collection; tail call |
 | return_call_ref | 0 | 53 | function references |
 | select | 156 | 1 | function references |
-| simd_address | 2 | 47 | SIMD |
+| simd_address | 3 | 46 | SIMD |
 | simd_align | 34 | 66 | SIMD |
 | simd_bit_shift | 15 | 237 | SIMD |
 | simd_bitwise | 0 | 169 | SIMD |
@@ -266,15 +264,15 @@ A directive is skipped only if its module uses a feature outside the supported s
 | table_init64 | 790 | 98 | 64-bit memory; garbage collection |
 | table_set64 | 0 | 19 | 64-bit memory |
 | table_size64 | 0 | 37 | 64-bit memory |
-| tag | 0 | 15 | exceptions; garbage collection |
+| tag | 0 | 15 | exceptions; garbage collection; several newer features |
 | throw | 0 | 13 | exceptions |
 | throw_ref | 0 | 22 | exceptions |
 | traps0 | 0 | 15 | multi memory |
-| try_table | 1 | 72 | exceptions; function references |
+| try_table | 0 | 73 | exceptions; function references; legacy exceptions |
 | type-canon | 0 | 2 | garbage collection |
 | type-equivalence | 2 | 30 | function references; garbage collection |
 | type-rec | 0 | 27 | function references; garbage collection |
-| type-subtyping | 0 | 136 | garbage collection |
+| type-subtyping | 29 | 107 | garbage collection; several newer features |
 | unreached-invalid | 119 | 7 | function references |
 | unreached-valid | 3 | 11 | function references |
 | utf8-invalid-encoding | 185 | 1 | a stricter parser of the text format, which is a test tool here |

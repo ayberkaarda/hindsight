@@ -57,9 +57,12 @@ pub enum CallError {
     /// There is no such function, or it is outside the machine.
     #[error("function {0} has no code")]
     NoCode(u32),
-    /// The arguments do not fit the type of the function.
-    #[error("function {0} takes other arguments")]
-    Arguments(u32),
+    /// The arguments or results do not fit the type of the function.
+    #[error("the values do not fit the type of function {0}")]
+    Values(u32),
+    /// The machine does not wait for the results of a host call.
+    #[error("no host call is pending")]
+    NotWaiting,
 }
 
 /// The complete state of a running program.
@@ -137,9 +140,7 @@ impl Machine {
     /// arguments.
     pub fn call(&mut self, func: u32, arguments: &[u64]) -> Result<(), CallError> {
         let ty = self.store.func_type(func).ok_or(CallError::NoCode(func))?;
-        if ty.params.len() != arguments.len() {
-            return Err(CallError::Arguments(func));
-        }
+        let arguments = self.store.admit_all(&ty.params, arguments).ok_or(CallError::Values(func))?;
         let Code::Defined { instance, function } = self.store.funcs[func as usize].code else {
             return Err(CallError::NoCode(func));
         };
@@ -147,7 +148,7 @@ impl Machine {
         self.pc = module.functions[function as usize].code.start;
         self.base = 0;
         self.instance = instance;
-        self.stack[..arguments.len()].copy_from_slice(arguments);
+        self.stack[..arguments.len()].copy_from_slice(&arguments);
         self.frames.clear();
         self.frames.push(Frame { return_pc: OUTSIDE, return_base: 0, return_instance: instance });
         self.exit = None;
@@ -172,25 +173,38 @@ impl Machine {
         self.base as usize + usize::from(module.code[self.pc as usize].d)
     }
 
-    /// Completes the pending host call. Does nothing if there is none.
-    pub fn finish_host_call(&mut self, results: &[u64]) {
-        if !matches!(self.exit, Some(Exit::Host(_))) {
-            return;
-        }
+    /// Completes the pending host call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CallError`] if no call is pending or the results do not fit
+    /// the type of the function. The call stays pending then.
+    pub fn finish_host_call(&mut self, results: &[u64]) -> Result<(), CallError> {
+        let Some(Exit::Host(HostCall { func, .. })) = self.exit else {
+            return Err(CallError::NotWaiting);
+        };
+        let ty = self.store.func_type(func).ok_or(CallError::NoCode(func))?;
+        let results = self.store.admit_all(&ty.results, results).ok_or(CallError::Values(func))?;
         let start = self.host_slot();
-        self.stack[start..start + results.len()].copy_from_slice(results);
+        self.stack[start..start + results.len()].copy_from_slice(&results);
         self.pc += 1;
         self.tick += 1;
         self.exit = None;
+        Ok(())
     }
 
-    /// Runs until the clock shows `limit` or something else ends the run.
+    /// Runs until the clock shows `limit` or something else ends the run. A
+    /// limit that is already reached executes nothing.
     ///
     /// After [`Exit::Limit`] the run can continue. After any other exit the
     /// same exit is returned again, until the reason is removed.
     pub fn run(&mut self, limit: u64) -> Exit {
         if let Some(exit) = self.exit {
             return exit;
+        }
+        // The loop only looks for the exact tick.
+        if self.tick >= limit {
+            return Exit::Limit;
         }
         let exit = self.interpret(limit);
         if exit != Exit::Limit {
@@ -201,7 +215,8 @@ impl Machine {
 
     #[allow(clippy::too_many_lines, reason = "one arm for each instruction")]
     fn interpret(&mut self, limit: u64) -> Exit {
-        let Store { limits, types: _, funcs, tables, memories, globals, instances } = &mut self.store;
+        let Store { limits, free_pages, free_entries, funcs, tables, memories, globals, instances, .. } =
+            &mut self.store;
         let stack = self.stack.as_mut_slice();
         let frames = &mut self.frames;
         let mut pc = self.pc as usize;
@@ -383,7 +398,7 @@ impl Machine {
                             Op::RefFunc => slots[d] = u64::from(instance.funcs[i.imm as usize]) + 1,
                             Op::MemorySize => slots[d] = u64::from(memory.pages()),
                             Op::MemoryGrow => {
-                                slots[d] = u64::from(memory.grow(slots[a] as u32).unwrap_or(u32::MAX));
+                                slots[d] = u64::from(memory.grow(slots[a] as u32, free_pages).unwrap_or(u32::MAX));
                             }
                             Op::MemoryCopy => attempt!(memory.copy_within(
                                 slots[d] as u32,
@@ -422,14 +437,8 @@ impl Machine {
                                 slots[d] = table.entries.len() as u64;
                             }
                             Op::TableGrow => {
-                                let table = instance.tables[i.imm as usize] as usize;
-                                let grown = grow_table(
-                                    tables,
-                                    table,
-                                    slots[b] as u32,
-                                    slots[a],
-                                    limits.table_entries,
-                                );
+                                let table = &mut tables[instance.tables[i.imm as usize] as usize];
+                                let grown = table.grow(slots[b] as u32, slots[a], free_entries);
                                 slots[d] = u64::from(grown.unwrap_or(u32::MAX));
                             }
                             Op::TableFill => {
@@ -552,21 +561,6 @@ fn part_mut<T>(all: &mut [T], start: u64, count: u64) -> Option<&mut [T]> {
 /// The opposite of [`crate::lower::pair`].
 fn halves(pair: u64) -> (usize, usize) {
     ((pair >> 32) as usize, pair as u32 as usize)
-}
-
-fn grow_table(tables: &mut [Table], table: usize, count: u32, value: u64, limit: u32) -> Option<u32> {
-    let used: u64 = tables.iter().map(|table| table.entries.len() as u64).sum();
-    if used + u64::from(count) > u64::from(limit) {
-        return None;
-    }
-    let table = &mut tables[table];
-    let old = table.entries.len() as u32;
-    let new = old + count;
-    if table.ty.maximum.is_some_and(|maximum| new > maximum) {
-        return None;
-    }
-    table.entries.resize(new as usize, value);
-    Some(old)
 }
 
 fn copy_table(tables: &mut [Table], to: (usize, u64), from: (usize, u64), count: u64) -> Result<(), Trap> {

@@ -107,10 +107,13 @@ pub(crate) fn function<R: WasmModuleResources>(
     validator.read_locals(&mut reader)?;
     let count = validator.len_locals();
     let index = validator.index();
-    let locals = (0..count)
-        .map(|local| validator.get_local_type(local).and_then(plain_type))
-        .collect::<Option<Vec<_>>>()
-        .ok_or(ModuleError::FrameTooLarge { function: index })?;
+    let mut locals: Vec<(u32, ValType)> = signature.params.iter().map(|ty| (1, *ty)).collect();
+    for run in body.get_locals_reader()? {
+        let (count, ty) = run?;
+        if count > 0 {
+            locals.push((count, ValType::read(ty, reader.original_position())?));
+        }
+    }
 
     let start = out.code.len();
     let mut lowering = Lowering {
@@ -118,7 +121,7 @@ pub(crate) fn function<R: WasmModuleResources>(
         out,
         function: index,
         offset: position(reader.original_position())?,
-        locals: locals.len(),
+        locals: count as usize,
         operands: Vec::new(),
         lazy: Vec::new(),
         highest: 0,
@@ -158,18 +161,6 @@ pub(crate) fn function<R: WasmModuleResources>(
         body: position(range.start)?..position(range.end)?,
         locals,
         slots,
-    })
-}
-
-fn plain_type(ty: wasmparser::ValType) -> Option<ValType> {
-    Some(match ty {
-        wasmparser::ValType::I32 => ValType::I32,
-        wasmparser::ValType::I64 => ValType::I64,
-        wasmparser::ValType::F32 => ValType::F32,
-        wasmparser::ValType::F64 => ValType::F64,
-        wasmparser::ValType::Ref(ty) if ty.is_func_ref() => ValType::FuncRef,
-        wasmparser::ValType::Ref(_) => ValType::ExternRef,
-        wasmparser::ValType::V128 => return None,
     })
 }
 
@@ -622,7 +613,7 @@ impl Lowering<'_> {
     }
 
     fn table(&self, index: u32) -> Result<u16> {
-        // The parser allows 100 tables.
+        // The number of tables is limited when they are read.
         self.slot_number(index as usize)
     }
 

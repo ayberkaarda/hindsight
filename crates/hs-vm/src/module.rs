@@ -21,6 +21,9 @@ const FEATURES: WasmFeatures = WasmFeatures::MUTABLE_GLOBAL
     .union(WasmFeatures::FLOATS)
     .union(WasmFeatures::GC_TYPES);
 
+/// Tables of one module, imported ones included. Compilers use one.
+const MAX_TABLES: u32 = 100;
+
 /// Why a module was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ModuleError {
@@ -72,7 +75,11 @@ fn missing_feature(bytes: &[u8]) -> Option<String> {
     if !valid(all) {
         return None;
     }
-    let single = all.difference(FEATURES).iter_names().find(|(_, flag)| valid(FEATURES.union(*flag)));
+    // Hostile bytes can make one validation slow, so long files are not read
+    // once for every feature.
+    let short = bytes.len() < 1 << 18;
+    let mut newer = all.difference(FEATURES).iter_names();
+    let single = newer.find(|(_, flag)| short && valid(FEATURES.union(*flag)));
     Some(single.map_or_else(|| "several newer features".to_owned(), |(name, _)| feature_name(name)))
 }
 
@@ -103,7 +110,7 @@ pub enum ValType {
 }
 
 impl ValType {
-    fn read(ty: wasmparser::ValType, offset: u64) -> Result<Self, ModuleError> {
+    pub(crate) fn read(ty: wasmparser::ValType, offset: u64) -> Result<Self, ModuleError> {
         Ok(match ty {
             wasmparser::ValType::I32 => Self::I32,
             wasmparser::ValType::I64 => Self::I64,
@@ -206,10 +213,18 @@ pub struct Function {
     pub code: Range<u32>,
     /// Offsets of its body in the module file
     pub body: Range<u32>,
-    /// Types of parameters and locals; they use the first slots of the frame
-    pub locals: Vec<ValType>,
+    /// Parameters and locals, which use the first slots of the frame, as runs
+    /// of the same type. A file of a few bytes can declare 50,000 locals.
+    pub locals: Vec<(u32, ValType)>,
     /// Number of slots of a frame
     pub slots: u16,
+}
+
+impl Function {
+    /// The types of parameters and locals, one for each slot.
+    pub fn local_types(&self) -> impl Iterator<Item = ValType> {
+        self.locals.iter().flat_map(|(count, ty)| std::iter::repeat_n(*ty, *count as usize))
+    }
 }
 
 /// A constant expression.
@@ -260,6 +275,7 @@ pub struct Module {
     pub(crate) pool: Vec<u64>,
     names: BTreeMap<u32, String>,
     code_section: u32,
+    table_count: u32,
 }
 
 impl Module {
@@ -287,7 +303,9 @@ impl Module {
         let mut validator = Validator::new_with_features(FEATURES);
         let mut allocations = wasmparser::FuncValidatorAllocations::default();
         let mut calls = Vec::new();
-        for payload in Parser::new(0).parse_all(bytes) {
+        let mut parser = Parser::new(0);
+        parser.set_features(FEATURES);
+        for payload in parser.parse_all(bytes) {
             let payload = payload?;
             if let ValidPayload::Func(function, body) = validator.payload(&payload)? {
                 let mut checker = function.into_validator(allocations);
@@ -345,6 +363,7 @@ impl Module {
                         TableInit::Expr(expr) => constant(&expr)?,
                     };
                     self.tables.push((table_type(table.ty)?, init));
+                    self.count_table()?;
                 }
             }
             Payload::MemorySection(section) => {
@@ -402,6 +421,14 @@ impl Module {
         Ok(())
     }
 
+    fn count_table(&mut self) -> Result<(), ModuleError> {
+        self.table_count += 1;
+        if self.table_count > MAX_TABLES {
+            return Err(unsupported(format!("more than {MAX_TABLES} tables")));
+        }
+        Ok(())
+    }
+
     fn import(&mut self, import: &wasmparser::Import<'_>) -> Result<(), ModuleError> {
         let ty = match import.ty {
             TypeRef::Func(ty) => {
@@ -409,7 +436,10 @@ impl Module {
                 self.func_types.push(ty);
                 ExternType::Func(ty)
             }
-            TypeRef::Table(ty) => ExternType::Table(table_type(ty)?),
+            TypeRef::Table(ty) => {
+                self.count_table()?;
+                ExternType::Table(table_type(ty)?)
+            }
             TypeRef::Memory(ty) => ExternType::Memory(memory_type(ty)?),
             TypeRef::Global(ty) => ExternType::Global(global_type(ty)?),
             other => return Err(unsupported(format!("the import type {other:?}"))),
