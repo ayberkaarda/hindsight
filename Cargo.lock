@@ -768,6 +768,7 @@ name = "hs-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "hs-query",
  "hs-record",
  "hs-server",
  "hs-vm",
@@ -789,6 +790,17 @@ dependencies = [
  "wasm-encoder",
  "wasm-smith",
  "wasmtime",
+]
+
+[[package]]
+name = "hs-query"
+version = "0.1.0"
+dependencies = [
+ "hs-record",
+ "hs-vm",
+ "tempfile",
+ "thiserror",
+ "wat",
 ]
 
 [[package]]

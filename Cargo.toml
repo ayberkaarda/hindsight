@@ -11,6 +11,7 @@ repository = "https://github.com/ayberkaarda/hindsight"
 publish = false
 
 [workspace.dependencies]
+hs-query = { path = "crates/hs-query" }
 hs-record = { path = "crates/hs-record" }
 hs-server = { path = "crates/hs-server" }
 hs-wasi = { path = "crates/hs-wasi" }
@@ -60,4 +61,8 @@ codegen-units = 1
 # The interpreter is the subject of most tests and too slow without
 # optimisation. Its overflow checks stay on.
 [profile.dev.package.hs-vm]
+opt-level = 2
+
+# Contains a copy of the interpreter for each kind of search.
+[profile.dev.package.hs-query]
 opt-level = 2
