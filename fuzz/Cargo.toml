@@ -1,0 +1,31 @@
+[package]
+name = "hindsight-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+hs-diff = { path = "../crates/hs-diff" }
+hs-vm = { path = "../crates/hs-vm" }
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "module"
+path = "fuzz_targets/module.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compare"
+path = "fuzz_targets/compare.rs"
+test = false
+doc = false
+bench = false
+
+# Built with a nightly compiler, so it stays out of the main workspace.
+[workspace]
