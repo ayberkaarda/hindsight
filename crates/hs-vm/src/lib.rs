@@ -16,16 +16,18 @@ mod memory;
 mod module;
 mod num;
 mod ops;
+mod state;
 mod store;
 mod text;
 mod trap;
 
 pub use instr::{Instr, Op, Shape};
-pub use machine::{CallError, Exit, HostCall, Machine};
+pub use machine::{CallError, Exit, Frame, HostCall, Machine};
 pub use memory::{Memory, TRACKED_PAGE, WASM_PAGE};
 pub use module::{
     Export, ExternType, FuncType, Function, GlobalType, Import, MemoryType, Module, ModuleError, TableType,
     ValType,
 };
+pub use state::{State, StateError};
 pub use store::{Extern, Limits, LinkError, Store};
 pub use trap::Trap;

@@ -52,9 +52,33 @@ impl Memory {
             return None;
         }
         *free = free.checked_sub(pages)?;
-        self.bytes.resize(new as usize * WASM_PAGE, 0);
-        self.written.resize(self.bytes.len() >> SHIFT, 0);
+        self.set_pages(new);
         Some(old)
+    }
+
+    /// Changes the size. New pages are zero.
+    pub(crate) fn set_pages(&mut self, pages: u32) {
+        self.bytes.resize(pages as usize * WASM_PAGE, 0);
+        self.written.resize(self.bytes.len() >> SHIFT, 0);
+    }
+
+    /// Number of pages in which changes are tracked.
+    #[must_use]
+    pub fn tracked_pages(&self) -> u32 {
+        self.written.len() as u32
+    }
+
+    /// The bytes of a tracked page.
+    #[must_use]
+    pub fn tracked_page(&self, page: u32) -> Option<&[u8; TRACKED_PAGE]> {
+        self.bytes.get((page as usize) << SHIFT..)?.first_chunk()
+    }
+
+    /// Number of tracked pages written since the last call of
+    /// [`Self::clear_written`].
+    #[must_use]
+    pub fn count_written(&self) -> usize {
+        self.written.iter().map(|written| usize::from(*written)).sum()
     }
 
     /// Direct access for the interpreter loop.

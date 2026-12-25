@@ -6,7 +6,8 @@ use std::sync::Arc;
 use crate::Trap;
 use crate::memory::Memory;
 use crate::module::{
-    Constant, Export, ExternType, FuncType, GlobalType, MemoryType, Module, SegmentMode, TableType, ValType,
+    Constant, ElementSegment, Export, ExternType, FuncType, GlobalType, MemoryType, Module, SegmentMode,
+    TableType, ValType,
 };
 
 /// Limits that never depend on the machine, so that a program behaves the same
@@ -126,8 +127,9 @@ pub(crate) struct Instance {
     pub tables: Vec<u32>,
     pub memory: Option<u32>,
     pub globals: Vec<u32>,
-    /// Entries of the element segments; dropped ones are empty.
-    pub elements: Vec<Vec<u64>>,
+    /// Entries of the element segments
+    pub elements: Arc<[Box<[u64]>]>,
+    pub dropped_elements: Vec<bool>,
     pub dropped_data: Vec<bool>,
 }
 
@@ -273,7 +275,8 @@ impl Store {
             tables: Vec::new(),
             memory: None,
             globals: Vec::new(),
-            elements: Vec::new(),
+            elements: Arc::default(),
+            dropped_elements: vec![false; module.elements.len()],
             dropped_data: Vec::new(),
         };
         for (import, given) in module.imports.iter().zip(imports) {
@@ -306,10 +309,10 @@ impl Store {
         if let Some(ty) = module.memory {
             instance.memory = Some(self.new_memory(ty)?);
         }
-        for segment in &module.elements {
-            let items = segment.items.iter().map(|item| self.evaluate(&instance, *item)).collect();
-            instance.elements.push(items);
-        }
+        let entries = |segment: &ElementSegment| {
+            segment.items.iter().map(|item| self.evaluate(&instance, *item)).collect()
+        };
+        instance.elements = module.elements.iter().map(entries).collect();
         instance.dropped_data = vec![false; module.data.len()];
         self.instances.push(instance);
         self.fill(number, module)?;
@@ -334,15 +337,16 @@ impl Store {
             if let SegmentMode::Active { target, offset } = segment.mode {
                 let start = self.evaluate(&self.instances[number], offset) as u32 as usize;
                 let instance = &mut self.instances[number];
-                let items = std::mem::take(&mut instance.elements[index]);
+                instance.dropped_elements[index] = true;
+                let items = &instance.elements[index];
                 let table = &mut self.tables[instance.tables[target as usize] as usize];
                 table
                     .entries
                     .get_mut(start..start + items.len())
                     .ok_or(Trap::TableOutOfBounds)?
-                    .copy_from_slice(&items);
+                    .copy_from_slice(items);
             } else if segment.mode == SegmentMode::Declared {
-                self.instances[number].elements[index] = Vec::new();
+                self.instances[number].dropped_elements[index] = true;
             }
         }
         for (index, segment) in module.data.iter().enumerate() {
@@ -439,6 +443,12 @@ impl Store {
     #[must_use]
     pub fn memory(&self, address: u32) -> Option<&Memory> {
         self.memories.get(address as usize)
+    }
+
+    /// Number of memories.
+    #[must_use]
+    pub fn memories(&self) -> usize {
+        self.memories.len()
     }
 
     /// A memory by address, for writing.

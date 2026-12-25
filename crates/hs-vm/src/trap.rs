@@ -1,7 +1,9 @@
 //! Defined failures of a WebAssembly program.
 
+use serde::{Deserialize, Serialize};
+
 /// Why a program was stopped. The texts are those of the official test suite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
 pub enum Trap {
     /// The `unreachable` instruction was executed.
     #[error("unreachable")]

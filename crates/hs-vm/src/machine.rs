@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::Trap;
 use crate::instr::Op;
 use crate::memory::Memory;
@@ -13,11 +15,11 @@ use crate::store::{Code, Store, Table};
 /// limit, so that every slot number is valid without a check.
 const WINDOW: usize = 1 << 16;
 /// Return position of the outermost function.
-const OUTSIDE: u32 = u32::MAX;
+pub(crate) const OUTSIDE: u32 = u32::MAX;
 
 /// A called function. The first slot of the frame is `base`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Frame {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Frame {
     /// Where the caller continues
     pub return_pc: u32,
     /// The frame of the caller
@@ -76,7 +78,9 @@ pub struct Machine {
     pub(crate) base: u32,
     pub(crate) instance: u32,
     pub(crate) tick: u64,
-    exit: Option<Exit>,
+    /// The function that was called from outside
+    pub(crate) outermost: Option<u32>,
+    pub(crate) exit: Option<Exit>,
 }
 
 type Window = [u64; WINDOW];
@@ -103,6 +107,7 @@ impl Machine {
             base: 0,
             instance: 0,
             tick: 0,
+            outermost: None,
             exit: Some(Exit::Finished),
         }
     }
@@ -151,6 +156,7 @@ impl Machine {
         self.stack[..arguments.len()].copy_from_slice(&arguments);
         self.frames.clear();
         self.frames.push(Frame { return_pc: OUTSIDE, return_base: 0, return_instance: instance });
+        self.outermost = Some(func);
         self.exit = None;
         Ok(())
     }
@@ -384,7 +390,10 @@ impl Machine {
                                 let reference = attempt!(entry.copied().ok_or(Trap::UndefinedElement));
                                 let func =
                                     attempt!(reference.checked_sub(1).ok_or(Trap::UninitializedElement));
-                                if funcs[func as usize].ty != instance.types[i.imm as usize] {
+                                // Only a state from a damaged file can refer to
+                                // a function that does not exist.
+                                let ty = funcs.get(func as usize).map(|func| func.ty);
+                                if ty != Some(instance.types[i.imm as usize]) {
                                     break 'run Exit::Trapped(Trap::IndirectCallTypeMismatch);
                                 }
                                 call!(func as u32, i.d)
@@ -462,7 +471,12 @@ impl Machine {
                             }
                             Op::TableInit => {
                                 let (segment, table) = halves(module.pool[i.imm as usize]);
-                                let items = part(&instance.elements[segment], slots[a], slots[b]);
+                                let items: &[u64] = if instance.dropped_elements[segment] {
+                                    &[]
+                                } else {
+                                    &instance.elements[segment]
+                                };
+                                let items = part(items, slots[a], slots[b]);
                                 let table = &mut tables[instance.tables[table] as usize];
                                 let entries = part_mut(&mut table.entries, slots[d], slots[b]);
                                 match (items, entries) {
@@ -470,7 +484,7 @@ impl Machine {
                                     _ => break 'run Exit::Trapped(Trap::TableOutOfBounds),
                                 }
                             }
-                            Op::ElemDrop => instance.elements[i.imm as usize] = Vec::new(),
+                            Op::ElemDrop => instance.dropped_elements[i.imm as usize] = true,
                             $(
                                 Op::$c => {
                                     let ($ca, $cc) = ($ct::from_slot(slots[a]), $ct::from_slot(slots[b]));

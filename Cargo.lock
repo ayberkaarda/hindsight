@@ -778,6 +778,7 @@ name = "hs-vm"
 version = "0.1.0"
 dependencies = [
  "insta",
+ "serde",
  "thiserror",
  "wasmparser",
  "wast",
