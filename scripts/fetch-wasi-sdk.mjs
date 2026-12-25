@@ -1,4 +1,4 @@
-// Downloads the pinned C compiler for WebAssembly into target/wasi-sdk-35.
+// Downloads the pinned C compiler for WebAssembly into target/wasi-sdk-<version>.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
@@ -20,7 +20,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** The folder of the compiler. Downloads it if it is missing. */
 export async function wasiSdk() {
-  const folder = join(root, "target", "wasi-sdk-35");
+  const folder = join(root, "target", `wasi-sdk-${VERSION}`);
   if (existsSync(join(folder, "bin"))) return folder;
   const systems = { win32: "windows", linux: "linux", darwin: "macos" };
   const processors = { x64: "x86_64", arm64: "arm64" };

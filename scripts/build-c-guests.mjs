@@ -10,8 +10,8 @@ const folder = join(import.meta.dirname, "..", "guests", "c");
 const build = join(folder, "build");
 const sources = readdirSync(folder).filter((name) => name.endsWith(".c")).sort();
 
-const hash = createHash("sha256").update(readFileSync(import.meta.filename));
-for (const name of sources) {
+const hash = createHash("sha256");
+for (const name of ["../../scripts/build-c-guests.mjs", "../../scripts/fetch-wasi-sdk.mjs", ...sources, "other/corners.c"]) {
   // Git can check the files out with other line ends.
   hash.update(name).update(readFileSync(join(folder, name), "utf8").replaceAll("\r\n", "\n"));
 }
@@ -25,11 +25,13 @@ if (existsSync(stamp) && readFileSync(stamp, "utf8") === expected) {
   for (const level of ["O0", "O2"]) {
     mkdirSync(join(build, level), { recursive: true });
     for (const name of sources) {
+      // Programs without the C library
+      const library = name === "last.c" ? ["-nostdlib"] : [];
       const output = join("build", level, name.replace(/\.c$/, ".wasm"));
       const options = ["--target=wasm32-wasip1", `-${level}`, "-g", "-Wall", "-Wextra", "-Werror"];
       // Without the folder of this computer in the file
       const paths = ["-ffile-prefix-map=" + folder + "=.", "-fdebug-compilation-dir=."];
-      execFileSync(join(sdk, "bin", "clang"), [...options, ...paths, name, "-o", output], {
+      execFileSync(join(sdk, "bin", "clang"), [...options, ...library, ...paths, name, "-o", output], {
         cwd: folder,
         stdio: "inherit",
       });
