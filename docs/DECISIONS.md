@@ -29,3 +29,9 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-25 | Snapshots stay 50 to 400 million instructions apart, now with the compiler. | All goals for time are reached. Twice the distance saves 40 % of the file but misses two of them. |
 | 2026-12-25 | Large snapshots are cut into frames of 1,024 pages. | Frames are compressed and expanded on several threads, and older readers accept them. |
 | 2026-12-25 | `--interpret` switches the compiler off. | If two engines ever disagree, a user can find out without a debugger. |
+| 2026-12-26 | The interface talks plain HTTP, not WebSocket. | One request has one answer, and closing the connection cancels it. Progress is asked for with a second request. |
+| 2026-12-26 | Source files are read only below folders that the user names, by the end of their path. | A recording from someone else names its own paths. Opening a network path would send the user's credentials there. |
+| 2026-12-26 | Two threads each keep a position in the recording: one for the views, one for questions. | A long search does not stop the timeline. |
+| 2026-12-26 | Ticks end at 2^53. | JavaScript can tell all of them apart. A run of that length would take months. |
+| 2026-12-26 | A step into a function skips its opening line. | The function has not stored its parameters there, so they have no values yet. |
+| 2026-12-26 | The editor extension takes the executable only from the settings of the user. | An opened folder could otherwise start any program. |
