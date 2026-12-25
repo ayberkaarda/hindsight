@@ -35,18 +35,25 @@ fn session(module: &[u8], sources: Sources, directories: Vec<Directory>) -> Sess
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("test.hsr");
     record(module, &meta, &mut host, File::create(&path).unwrap(), Options::default()).unwrap();
-    Session::open(&path, sources).unwrap()
+    Session::open(&path, &sources).unwrap()
 }
 
 fn guests() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guests/c")
 }
 
-fn ledger(level: &str, sources: Sources) -> Session {
-    let path = guests().join("build").join(level).join("ledger.wasm");
+fn compiled(path: &Path, sources: Sources) -> Session {
     let module =
-        fs::read(&path).unwrap_or_else(|_| panic!("{} is missing, run `just guests`", path.display()));
+        fs::read(path).unwrap_or_else(|_| panic!("{} is missing, run `just guests`", path.display()));
     session(&module, sources, Vec::new())
+}
+
+fn c_program(name: &str, level: &str, sources: Sources) -> Session {
+    compiled(&guests().join("build").join(level).join(name).with_extension("wasm"), sources)
+}
+
+fn ledger(level: &str, sources: Sources) -> Session {
+    c_program("ledger", level, sources)
 }
 
 fn line(text: &str) -> u32 {
@@ -125,6 +132,8 @@ fn from_the_crash_to_the_faulty_write() {
     let subject = next.subject.clone().unwrap();
     let answer = session.ask(&mut timeline, &subject, Direction::Back, end, &cancel).unwrap();
     let write = answer.tick.unwrap();
+    let place_of_next = answer.place.unwrap();
+    assert!(place_of_next.length == 4 && place_of_next.start < size as u32);
     assert_eq!(place(&session, &mut timeline, write), ("set_label".to_owned(), Some(line("= text[i]"))));
     let access = session.state(&mut timeline, write, &cancel).unwrap().access.unwrap();
     assert!(access.write && access.length == 1);
@@ -236,7 +245,11 @@ fn the_profile_is_that_of_single_steps() {
             let border = |part: u64| (start + (end - start) * part / count) as usize;
             let expected = depths[border(part as u64)..=border(part as u64 + 1)].iter().max().unwrap();
             assert_eq!(*deepest as usize, *expected, "part {part} of {start}..{end}");
-            assert!(profile.average[part] <= *deepest as f32);
+            let samples = (1..=8).map(|sample| {
+                let (first, last) = (border(part as u64), border(part as u64 + 1));
+                depths[first + (last - first) * sample / 8] as f32
+            });
+            assert_eq!(profile.average[part], samples.sum::<f32>() / 8.0);
         }
     }
     assert!(session.profile((0, end + 1), 1, &Cancel::default()).is_err());
@@ -276,6 +289,16 @@ fn a_program_without_debug_information() {
     let error = session.step(&mut timeline, Step::Line, &[], 0, &cancel).unwrap_err();
     assert!(matches!(error, SessionError::NoSymbols));
 
+    // Over the call there is only the way out, because it fails.
+    let mut go = |step, tick| session.step(&mut timeline, step, &[], tick, &cancel).unwrap().tick;
+    let mut tick = 0;
+    while let Some(next) = go(Step::Instruction, tick) {
+        assert_eq!(go(Step::InstructionBack, next), Some(tick));
+        tick = next;
+    }
+    let state = session.state(&mut timeline, tick, &cancel).unwrap();
+    assert!(state.depth == 1 && tick < end && state.frames[0].instruction.starts_with("call"), "{state:?}");
+
     let internals = session.internals(&mut timeline, end, 0, &cancel).unwrap();
     let current = internals.code.iter().find(|code| code.position == internals.current).unwrap();
     assert!(current.text.contains("div_u"), "{}", current.text);
@@ -303,6 +326,184 @@ fn opened_files_are_part_of_the_profile() {
     let session = session(&wat::parse_str(text).unwrap(), Sources::default(), vec![directory]);
     let profile = session.profile((0, session.recording().end()), 5, &Cancel::default()).unwrap();
     assert_eq!(profile.events.iter().sum::<u32>(), 2);
+    let tick = profile.opened[0].tick;
+    let around = session.profile((tick, tick + 1), 1, &Cancel::default()).unwrap();
+    assert_eq!((around.events, around.opened.len()), (vec![1], 1));
     // The second file does not exist.
     assert_eq!(profile.opened.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+}
+
+/// In all programs, every subject of every variable leads to its value.
+#[test]
+fn all_paths_lead_to_their_values() {
+    let cancel = Cancel::default();
+    let mut count = 0;
+    for name in ["corners", "shapes", "places"] {
+        for level in ["O0", "O2"] {
+            let session = c_program(name, level, Sources::default());
+            let end = session.recording().end();
+            let mut timeline = Timeline::new(session.recording());
+            for tick in (0..60).map(|part| end * part / 60) {
+                let frames = session.state(&mut timeline, tick, &cancel).unwrap().frames.len();
+                for frame in 0..frames.min(3) {
+                    let variables = session.variables(&mut timeline, tick, frame, &cancel).unwrap();
+                    let parts: Vec<_> = variables
+                        .into_iter()
+                        .map(|variable| PartView {
+                            name: variable.name,
+                            // The parts of a hidden one would lead to the other one.
+                            subject: variable.subject.or_else(|| {
+                                assert!(
+                                    !variable.hidden
+                                        || variable.value.parts.iter().all(|part| part.subject.is_none())
+                                );
+                                None
+                            }),
+                            value: variable.value,
+                        })
+                        .collect();
+                    check_paths(&session, &mut timeline, tick, &parts, &mut count);
+                }
+            }
+        }
+    }
+    assert!(count > 2000, "{count}");
+}
+
+/// The first state at which the program is in a function.
+fn enter(session: &Session, timeline: &mut Timeline<'_>, text: &str) -> u64 {
+    let source = include_str!("../../../guests/c/places.c");
+    let line = source.lines().position(|line| line.contains(text)).unwrap() as u32 + 1;
+    let breakpoint = Breakpoint { file: "places.c".to_owned(), line };
+    session.step(timeline, Step::Run, &[breakpoint], 0, &Cancel::default()).unwrap().tick.unwrap()
+}
+
+#[test]
+fn places_that_are_easily_confused() {
+    let cancel = Cancel::default();
+    let session = c_program("places", "O0", Sources::default());
+    let mut timeline = Timeline::new(session.recording());
+    let tick = enter(&session, &mut timeline, "value++;");
+    let variables = session.variables(&mut timeline, tick, 0, &cancel).unwrap();
+    let value = |path: &str, timeline: &mut Timeline<'_>| {
+        session.evaluate(timeline, tick, 0, path, &cancel).unwrap().value.text
+    };
+    for (path, text) in [
+        ("counter.count", "7"),
+        ("counter.__count", "9"),
+        ("here->count", "7"),
+        ("**far", "11"),
+        ("*here->link", "11"),
+        ("counter.table[2]", "6"),
+        ("value", "4"),
+    ] {
+        assert_eq!(value(path, &mut timeline), text, "{path}");
+    }
+    let hidden: Vec<_> = variables.iter().filter(|variable| variable.hidden).collect();
+    assert!(hidden.len() == 1 && hidden[0].value.text == "11" && hidden[0].subject.is_none());
+    let far = variables.iter().find(|variable| variable.name == "far").unwrap();
+    let last = &far.value.parts[0].value.parts[0];
+    assert_eq!(
+        (last.value.text.as_str(), &last.subject),
+        ("11", &Some(Subject::Variable { frame: 0, path: "**far".to_owned() }))
+    );
+
+    let bytes = |path: &str, timeline: &mut Timeline<'_>| {
+        let subject = Subject::Variable { frame: 0, path: path.to_owned() };
+        session.bytes_of(timeline, &subject, tick, &cancel)
+    };
+    assert_eq!(bytes("counter.count", &mut timeline).unwrap().length, 4);
+    assert!(matches!(bytes("counter.low", &mut timeline), Err(SessionError::Shared { .. })));
+}
+
+/// The next call uses the same place for its own variable.
+#[test]
+fn a_write_of_the_next_call_is_not_an_answer() {
+    let cancel = Cancel::default();
+    let session = c_program("places", "O0", Sources::default());
+    let mut timeline = Timeline::new(session.recording());
+    let tick = enter(&session, &mut timeline, "own += 2;");
+    let own = Subject::Variable { frame: 0, path: "own".to_owned() };
+    let write = session.ask(&mut timeline, &own, Direction::Forward, tick, &cancel).unwrap().tick.unwrap();
+    assert_eq!(place(&session, &mut timeline, write).0, "again");
+    let error = session.ask(&mut timeline, &own, Direction::Forward, write + 1, &cancel).unwrap_err();
+    assert!(matches!(error, SessionError::NotWrittenAgain { .. }), "{error}");
+}
+
+#[test]
+fn a_run_can_stop_at_every_line_with_code() {
+    for level in ["O0", "O2"] {
+        let session = c_program("shapes", level, Sources::default());
+        let files = session.symbols().unwrap().files();
+        let mut count = 0;
+        for (number, file) in files.iter().enumerate() {
+            for line in session.code_lines(number as u32) {
+                session.line_start(file, line).unwrap();
+                count += 1;
+            }
+        }
+        assert!(count > 100, "{count}");
+    }
+}
+
+/// The standard library has files with the names of the project.
+#[test]
+fn steps_stay_in_the_files_of_the_user() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guests/rust");
+    let session =
+        compiled(&folder.join("target/wasm32-wasip1/debug/corners.wasm"), Sources::new(vec![folder.clone()]));
+    let files = session.overview().files;
+    let own: Vec<_> = files.iter().filter(|file| file.available).collect();
+    assert!(!own.is_empty() && own.iter().all(|file| !file.path.contains("rustc")), "{own:?}");
+    let mut timeline = Timeline::new(session.recording());
+    let mut tick = 0;
+    for _ in 0..100 {
+        let view = session.step(&mut timeline, Step::Into, &[], tick, &Cancel::default()).unwrap();
+        let Some(next) = view.tick else { break };
+        tick = next;
+        let state = session.state(&mut timeline, tick, &Cancel::default()).unwrap();
+        assert!(files[state.frames[0].file.unwrap() as usize].available, "{:?}", state.frames[0]);
+    }
+    assert!(tick > 0);
+}
+
+#[test]
+fn the_access_is_what_the_instruction_changes() {
+    let text = r#"(module
+        (memory (export "memory") 1)
+        (data (i32.const 0) "abcdefgh")
+        (data $more "xyz")
+        (func (export "_start") (local i32)
+            (i32.store8 offset=300 (i32.const 5) (i32.const 1))
+            (i64.store offset=17 align=1 (i32.const 100) (i64.const 0x0102030405060708))
+            (i32.store16 (i32.const 200) (i32.const 0x0303))
+            (memory.fill (i32.const 400) (i32.const 7) (i32.const 33))
+            (memory.copy (i32.const 500) (i32.const 1) (i32.const 6))
+            (memory.init $more (i32.const 600) (i32.const 1) (i32.const 2))
+            (local.set 0 (i32.load offset=4 (i32.const 0)))))"#;
+    let cancel = Cancel::default();
+    let session = session(&wat::parse_str(text).unwrap(), Sources::default(), Vec::new());
+    let mut timeline = Timeline::new(session.recording());
+    let mut writes = 0;
+    let mut reads = Vec::new();
+    for tick in 0..session.recording().end() {
+        let access = session.state(&mut timeline, tick, &cancel).unwrap().access;
+        let mut bytes = |tick| session.memory(&mut timeline, tick, 0, 1024, &cancel).unwrap().bytes;
+        let (before, after) = (bytes(tick), bytes(tick + 1));
+        let changed: Vec<_> =
+            (0..1024).filter(|at| before[at * 2..at * 2 + 2] != after[at * 2..at * 2 + 2]).collect();
+        let expected: Vec<_> = match access {
+            Some(access) if access.write => {
+                (access.start as usize..(access.start + access.length) as usize).collect()
+            }
+            Some(access) => {
+                reads.push((access.start, access.length));
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        assert_eq!(changed, expected, "tick {tick}");
+        writes += usize::from(!changed.is_empty());
+    }
+    assert_eq!((writes, reads), (6, vec![(4, 4)]));
 }

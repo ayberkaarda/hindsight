@@ -29,6 +29,10 @@ pub enum Step {
     RunBack,
     /// To a breakpoint or to the end
     Run,
+    /// To the instruction before, over calls
+    InstructionBack,
+    /// To the next instruction, over calls
+    Instruction,
 }
 
 /// A line at which a run stops.
@@ -71,6 +75,15 @@ impl Session {
             Step::Line => jump(found(timeline.next_line(self.need_symbols()?, tick, cancel)?), nothing),
             Step::IntoBack => jump(timeline.last(&self.all_lines()?, tick, cancel)?, nothing),
             Step::Into => jump(self.after(timeline, &self.all_lines()?, tick, cancel)?, nothing),
+            Step::InstructionBack | Step::Instruction => {
+                // After a call the program is as deep as before.
+                let depth = timeline.seek(tick, cancel)?.program.machine.depth() as u32;
+                let watch = Watch::Depth(depth);
+                match step {
+                    Step::InstructionBack => jump(timeline.last(&watch, tick, cancel)?, nothing),
+                    _ => jump(self.after(timeline, &watch, tick, cancel)?, nothing),
+                }
+            }
             Step::OutBack | Step::Out => {
                 let depth = timeline.seek(tick, cancel)?.program.machine.depth() as u32;
                 let Some(outside) = depth.checked_sub(1).filter(|depth| *depth > 0) else {
@@ -121,7 +134,7 @@ impl Session {
     /// only lines of those: nobody wants to step into the C library.
     fn all_lines(&self) -> Result<Watch, SessionError> {
         let symbols = self.need_symbols()?;
-        let own = |file: u32| self.available.get(file as usize) == Some(&true);
+        let own = |file: u32| self.source_path(file).is_some();
         let mut ranges = symbols.all_lines(own);
         if ranges.is_empty() {
             ranges = symbols.all_lines(|_| true);

@@ -1,7 +1,7 @@
 //! Variables with their values as a tree.
 
 use hs_query::{Cancel, Position, Timeline};
-use hs_symbols::{Doubt, Missing, Place, Value, Variable};
+use hs_symbols::{Doubt, Missing, Place, Value, Variable, tuple_field};
 use hs_vm::{Module, ValType};
 
 use crate::ask::Subject;
@@ -96,7 +96,7 @@ fn value(value: &Value, path: Option<&str>, targets: usize, frame: usize) -> Val
         Value::Struct(fields) => fields
             .iter()
             .map(|(name, inner)| {
-                let name = name.strip_prefix("__").unwrap_or(name);
+                let name = tuple_field(name).unwrap_or(name);
                 part(name.to_owned(), field(name), inner)
             })
             .collect(),

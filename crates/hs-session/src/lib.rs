@@ -12,6 +12,8 @@ mod step;
 mod variables;
 mod view;
 
+use std::path::{Path, PathBuf};
+
 use hs_query::{Cancel, QueryError, Timeline};
 use hs_record::{OpenError, Recording};
 use hs_symbols::{PathError, Symbols};
@@ -68,6 +70,9 @@ pub enum SessionError {
         /// The tick of the question
         tick: u64,
     },
+    /// The value is in a local or global of the module.
+    #[error("this value is not in the memory")]
+    NotInMemory,
     /// The write that was found belongs to something else.
     #[error(
         "this call of the function does not write {path} before this tick. Something else uses the \
@@ -136,22 +141,22 @@ fn nearest(near: &[u32]) -> String {
 pub struct Session {
     recording: Recording,
     symbols: Option<Symbols>,
-    sources: Sources,
-    /// For each source file whether its text can be shown
-    available: Vec<bool>,
+    /// For each source file its place on this computer, if it is there
+    places: Vec<Option<PathBuf>>,
 }
 
 impl Session {
     /// Reads the debug information of the program.
     #[must_use]
-    pub fn new(recording: Recording, sources: Sources) -> Self {
+    pub fn new(recording: Recording, sources: &Sources) -> Self {
         let symbols = Symbols::new(recording.module_bytes()).unwrap_or_else(|error| {
             tracing::warn!(%error, "the debug information of the program is damaged");
             None
         });
         let files = symbols.as_ref().map(Symbols::files).unwrap_or_default();
-        let available = files.iter().map(|path| sources.has(path)).collect();
-        Self { recording, symbols, sources, available }
+        let lines = symbols.as_ref().map(Symbols::last_lines).unwrap_or_default();
+        let places = sources.resolve(files, &lines);
+        Self { recording, symbols, places }
     }
 
     /// Opens a file.
@@ -159,7 +164,7 @@ impl Session {
     /// # Errors
     ///
     /// Returns [`OpenError`] if it cannot be used at all.
-    pub fn open(path: &std::path::Path, sources: Sources) -> Result<Self, OpenError> {
+    pub fn open(path: &Path, sources: &Sources) -> Result<Self, OpenError> {
         Ok(Self::new(Recording::open(path)?, sources))
     }
 

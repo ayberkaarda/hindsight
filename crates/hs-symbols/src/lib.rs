@@ -17,4 +17,4 @@ pub use index::{Line, SymbolError, Symbols};
 pub use locate::{Doubt, Machine, Missing, Owner, Place, Written};
 pub use path::PathError;
 pub use scope::{Frame, Variable};
-pub use value::Value;
+pub use value::{Value, tuple_field};

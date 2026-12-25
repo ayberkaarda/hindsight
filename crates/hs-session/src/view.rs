@@ -311,6 +311,8 @@ pub struct JumpView {
     pub tick: Option<u64>,
     /// What the tick is
     pub reached: Reached,
+    /// The bytes that the question was about, if they are in the memory
+    pub place: Option<PlaceView>,
     /// Segments that were replayed, in the order of the search
     pub replayed: Vec<u32>,
     /// Number of segments that the index allowed to skip

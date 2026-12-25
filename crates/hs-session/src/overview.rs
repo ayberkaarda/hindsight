@@ -43,8 +43,8 @@ impl Session {
             symbols: self.symbols().is_some(),
             files: files
                 .iter()
-                .zip(&self.available)
-                .map(|(path, available)| FileView { path: path.clone(), available: *available })
+                .zip(&self.places)
+                .map(|(path, place)| FileView { path: path.clone(), available: place.is_some() })
                 .collect(),
         }
     }

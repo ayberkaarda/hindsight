@@ -711,6 +711,14 @@ fn text_until_zero(machine: &dyn Machine, address: u64) -> Result<Value, Missing
     Ok(Value::Text { text: String::from_utf8_lossy(&bytes).into_owned(), length })
 }
 
+/// The number of a field without a name. `.0` of Rust is `__0` in the debug
+/// information.
+#[must_use]
+pub fn tuple_field(name: &str) -> Option<&str> {
+    let number = name.strip_prefix("__")?;
+    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(number)
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -739,7 +747,7 @@ impl fmt::Display for Value {
                 write!(f, "]")
             }
             Self::Struct(fields) => {
-                let numbered = fields.iter().all(|(name, _)| name.starts_with("__"));
+                let numbered = fields.iter().all(|(name, _)| tuple_field(name).is_some());
                 write!(f, "{}", if numbered { "(" } else { "{" })?;
                 for (index, (name, value)) in fields.iter().enumerate() {
                     write!(f, "{}", if index > 0 { ", " } else { "" })?;

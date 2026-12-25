@@ -6,7 +6,7 @@ use gimli::{AttributeValue, constants as dw};
 use crate::index::{Entry, Symbols};
 use crate::locate::{Machine, Missing, Storage};
 use crate::scope::{Found, Frame, Variable};
-use crate::value::{Budget, Value};
+use crate::value::{Budget, Value, tuple_field};
 
 /// A path that leads to nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -162,6 +162,10 @@ impl Symbols {
                 // Both languages allow or need a pointer here.
                 let mut here = here;
                 for _ in 0..8 {
+                    // The parts of a Rust pointer with a length
+                    if self.fields(self.plain(here.ty)).iter().any(|field| field.name == *name) {
+                        break;
+                    }
                     match self.target(&here, machine)? {
                         Some(next) => here = next,
                         None => break,
@@ -172,9 +176,9 @@ impl Symbols {
                 let variant = self.variant(plain, &here.storage, here.offset, machine).map_err(missing)?;
                 let (ty, start) = variant.map_or((plain, here.offset), |(_, ty, start)| (ty, start));
                 let fields = self.fields(ty);
-                // `.0` of Rust is `__0` in the debug information.
-                let field =
-                    fields.iter().find(|field| field.name == *name || field.name == format!("__{name}"));
+                let named = |name: &str| fields.iter().find(|field| field.name == name);
+                let field = named(name)
+                    .or_else(|| fields.iter().find(|field| tuple_field(&field.name) == Some(name)));
                 let field = field
                     .ok_or_else(|| PathError::Field { ty: self.type_name(here.ty), name: name.clone() })?;
                 let offset = field.offset.and_then(|offset| offset.checked_add(start));

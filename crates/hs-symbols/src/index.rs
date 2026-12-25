@@ -226,13 +226,23 @@ impl Symbols {
         lines
     }
 
-    /// The lines of a file at which code begins, ascending.
+    /// The code of a file with the number of its line, from each place where a
+    /// line begins up to the next one.
     #[must_use]
-    pub fn lines_with_code(&self, file: u32) -> Vec<u32> {
+    pub fn lines_with_code(&self, file: u32) -> Vec<(Range<u32>, u32)> {
         let all = self.statements(&self.rows, |_| true).into_iter();
-        let mut lines: Vec<_> = all.filter(|(_, at)| at.file == file).map(|(_, at)| at.line).collect();
-        lines.sort_unstable();
-        lines.dedup();
+        all.filter(|(_, at)| at.file == file).map(|(range, at)| (range, at.line)).collect()
+    }
+
+    /// For each file the last line that has code, or 0.
+    #[must_use]
+    pub fn last_lines(&self) -> Vec<u32> {
+        let mut lines = vec![0; self.files.len()];
+        for line in self.rows.iter().filter_map(|row| row.line) {
+            if let Some(last) = lines.get_mut(line.file as usize) {
+                *last = line.line.max(*last);
+            }
+        }
         lines
     }
 

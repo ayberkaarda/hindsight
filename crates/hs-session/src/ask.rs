@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::calls::calls;
-use crate::view::{JumpView, Reached};
+use crate::view::{JumpView, PlaceView, Reached};
 use crate::{Session, SessionError};
 
 /// What a question is about.
@@ -102,7 +102,7 @@ impl Session {
         direction: Direction,
         tick: u64,
         cancel: &Cancel,
-    ) -> Result<Answer, SessionError> {
+    ) -> Result<JumpView, SessionError> {
         let (watch, asked) = self.watch(timeline, subject, tick, cancel)?;
         let answer = match direction {
             Direction::Back => timeline.last(&watch, tick, cancel)?,
@@ -111,7 +111,30 @@ impl Session {
         if let Some((asked, found)) = asked.zip(answer.tick) {
             self.belongs(timeline, asked, direction, (tick, found), cancel)?;
         }
-        Ok(answer)
+        let place = match watch {
+            Watch::Memory { memory: 0, start, length } => Some(PlaceView { start, length }),
+            _ => None,
+        };
+        Ok(JumpView { place, ..answer.into() })
+    }
+
+    /// The bytes that belong to a value and to nothing else at a tick.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError`] if that is not certain or the value is not in
+    /// the memory.
+    pub fn bytes_of(
+        &self,
+        timeline: &mut Timeline<'_>,
+        subject: &Subject,
+        tick: u64,
+        cancel: &Cancel,
+    ) -> Result<PlaceView, SessionError> {
+        match self.watch(timeline, subject, tick, cancel)?.0 {
+            Watch::Memory { memory: 0, start, length } => Ok(PlaceView { start, length }),
+            _ => Err(SessionError::NotInMemory),
+        }
     }
 
     fn watch(
@@ -226,6 +249,7 @@ pub(crate) fn jump(answer: Answer, otherwise: (Reached, Option<u64>)) -> JumpVie
     JumpView {
         tick,
         reached,
+        place: None,
         replayed: answer.replayed.into_iter().map(|index| index as u32).collect(),
         skipped: answer.skipped as u32,
     }
