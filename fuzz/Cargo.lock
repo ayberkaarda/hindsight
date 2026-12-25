@@ -8,7 +8,7 @@ version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "59317f77929f0e679d39364702289274de2f0f0b22cbf50b2b8cff2169a0b27a"
 dependencies = [
- "gimli",
+ "gimli 0.33.0",
 ]
 
 [[package]]
@@ -192,7 +192,7 @@ dependencies = [
  "cranelift-control",
  "cranelift-entity",
  "cranelift-isle",
- "gimli",
+ "gimli 0.33.0",
  "hashbrown 0.17.2",
  "libm",
  "log",
@@ -480,6 +480,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gimli"
+version = "0.34.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
+dependencies = [
+ "stable_deref_trait",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -509,6 +518,7 @@ dependencies = [
  "hs-diff",
  "hs-query",
  "hs-record",
+ "hs-symbols",
  "hs-vm",
  "libfuzzer-sys",
 ]
@@ -529,6 +539,7 @@ name = "hs-query"
 version = "0.1.0"
 dependencies = [
  "hs-record",
+ "hs-symbols",
  "hs-vm",
  "thiserror",
 ]
@@ -543,6 +554,16 @@ dependencies = [
  "serde",
  "thiserror",
  "zstd",
+]
+
+[[package]]
+name = "hs-symbols"
+version = "0.1.0"
+dependencies = [
+ "gimli 0.34.1",
+ "rustc-demangle",
+ "thiserror",
+ "wasmparser",
 ]
 
 [[package]]
@@ -1016,7 +1037,7 @@ dependencies = [
  "cranelift-bforest",
  "cranelift-bitset",
  "cranelift-entity",
- "gimli",
+ "gimli 0.33.0",
  "hashbrown 0.17.2",
  "indexmap",
  "log",
@@ -1063,7 +1084,7 @@ dependencies = [
  "cranelift-entity",
  "cranelift-frontend",
  "cranelift-native",
- "gimli",
+ "gimli 0.33.0",
  "itertools",
  "log",
  "object",

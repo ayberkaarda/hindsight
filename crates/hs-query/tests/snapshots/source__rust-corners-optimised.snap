@@ -1,0 +1,34 @@
+---
+source: crates/hs-query/tests/source.rs
+expression: second.text
+---
+stop 1
+  corners::checkpoint corners.rs:10
+    parameter number: u32 = 1
+  corners::pointers corners.rs:44
+    parameter index: usize = 1
+    shared: Rc<str> = {ptr: {pointer: {data_ptr: <optimised out>, length: 5}}, phantom: (), alloc: ()}
+    moves: Vec<corners::strategy::Move> = <optimised out>
+    texts: Vec<alloc::borrow::Cow<str>> = <optimised out>
+    boxes: Vec<alloc::boxed::Box<str>> = <optimised out>
+    numbers: alloc::boxed::Box<[i64]> = [-1, 2]
+    whole: Tail<[u32; 3]> = {head: 42, rest: [1, 2, 3]}
+    tail: &corners::Tail<[u32]> = {data_ptr: <optimised out>, length: 3}
+    nothing: [(); 3] = [(), (), ()]
+  corners::main corners.rs:66
+stop 2
+  corners::checkpoint corners.rs:10
+    parameter number: u32 = 2
+  corners::values corners.rs:58
+    parameter flag: bool = true
+    signed: [Signed; 2] = [Below(5), Above(9)]
+    late: u64 = <optimised out>
+  corners::main corners.rs:66
+stop 3
+  corners::checkpoint corners.rs:10
+    parameter number: u32 = 3
+  corners::values corners.rs:60
+    parameter flag: bool = true
+    signed: [Signed; 2] = [Below(5), Above(9)]
+    late: u64 = <optimised out>
+  corners::main corners.rs:66

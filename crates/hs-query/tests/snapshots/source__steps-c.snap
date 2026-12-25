@@ -1,0 +1,32 @@
+---
+source: crates/hs-query/tests/source.rs
+expression: text
+---
+measure shapes.c:62
+measure shapes.c:57
+measure shapes.c:60
+measure shapes.c:59
+measure shapes.c:58
+measure shapes.c:57
+measure shapes.c:60
+measure shapes.c:59
+measure shapes.c:58
+measure shapes.c:57
+measure shapes.c:56
+measure shapes.c:55
+measure shapes.c:54
+main shapes.c:81
+main shapes.c:80
+main shapes.c:79
+main shapes.c:67
+main shapes.c:72
+main shapes.c:67
+main shapes.c:70
+main shapes.c:67
+main shapes.c:68
+main shapes.c:66
+main shapes.c:65
+_start wasisdk://v35.0+m/src/wasi-libc/libc-bottom-half/crt/crt1-command.c:62
+_start wasisdk://v35.0+m/src/wasi-libc/libc-bottom-half/crt/crt1-command.c:57
+_start wasisdk://v35.0+m/src/wasi-libc/libc-bottom-half/crt/crt1-command.c:53
+_start wasisdk://v35.0+m/src/wasi-libc/libc-bottom-half/crt/crt1-command.c:50

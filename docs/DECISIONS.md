@@ -22,3 +22,6 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-25 | The call writes the parameters of a function, and its first instruction writes zero to the other locals. | So every local has an origin, and a search never leaves the call it belongs to. |
 | 2026-12-25 | Snapshots stay 50 to 400 million instructions apart until the compiler exists. | Closer snapshots double the file. The compiler will shorten the way from a snapshot to the target instead. |
 | 2026-12-25 | `find --offset` refuses an offset whose instruction became part of another one. | The next instruction can be in another branch, so taking it would be a guess. |
+| 2026-12-25 | `hs-symbols` uses `gimli` with an own index instead of `addr2line`. | Variables need the entries of `gimli` in any case, and `addr2line` has no memory limit for damaged files. |
+| 2026-12-25 | A value that may belong to another variable is shown with a mark, and searches refuse it. | A wrong origin costs more time than none. |
+| 2026-12-25 | The C programs are compiled in one CI job and handed to the others. | The compiler is a download of several hundred megabytes. |

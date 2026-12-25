@@ -35,6 +35,8 @@ testsuite-report $UPDATE_REPORT="1": testsuite
 guests:
     cargo fmt --manifest-path guests/rust/Cargo.toml --check
     cargo build --manifest-path guests/rust/Cargo.toml --release --target wasm32-wasip1 --locked
+    cargo build --manifest-path guests/rust/Cargo.toml --bin shapes --bin corners --target wasm32-wasip1 --locked
+    node scripts/build-c-guests.mjs
 
 # Compare random programs with Wasmtime for the given number of seconds.
 diff seconds="60":

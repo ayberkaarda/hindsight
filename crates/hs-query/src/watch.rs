@@ -36,6 +36,16 @@ pub enum Watch {
     },
     /// One of these positions in the code is reached. Ascending.
     Code(Vec<u32>),
+    /// One of these positions in the code is reached by a function that is
+    /// being executed, or that function is left. A function that it calls does
+    /// not count, even if it is the same one.
+    Steps {
+        /// Positions in the code. Ascending
+        code: Vec<u32>,
+        /// Position of the function in the list of called functions; 0 is the
+        /// outermost one
+        frame: u32,
+    },
     /// At most so many functions are being executed.
     Depth(u32),
 }
@@ -43,7 +53,7 @@ pub enum Watch {
 impl Watch {
     /// Whether the state itself can fulfil the condition, not an instruction.
     pub(crate) fn is_place(&self) -> bool {
-        matches!(self, Self::Code(_) | Self::Depth(_))
+        matches!(self, Self::Code(_) | Self::Steps { .. } | Self::Depth(_))
     }
 
     /// Whether the condition holds at the last state of a recording, in which
@@ -54,6 +64,10 @@ impl Watch {
         depth > 0
             && match self {
                 Self::Code(all) => all.binary_search(&machine.pc()).is_ok(),
+                Self::Steps { code, frame } => {
+                    let reached = || code.binary_search(&machine.pc()).is_ok();
+                    depth <= *frame as usize || (depth == *frame as usize + 1 && reached())
+                }
                 Self::Depth(most) => depth <= *most as usize,
                 _ => false,
             }
@@ -116,13 +130,12 @@ impl Watch {
                 run(&mut |replay, end| search.run(replay, end))
             }
             Self::Code(all) => {
-                let mut places = vec![false; module.code().len()];
-                for pc in all {
-                    if let Some(place) = places.get_mut(*pc as usize) {
-                        *place = true;
-                    }
-                }
-                let mut search = Search::new(Code(places), direction, from);
+                let mut search = Search::new(Code(places(module, all)), direction, from);
+                run(&mut |replay, end| search.run(replay, end))
+            }
+            Self::Steps { code, frame } => {
+                let steps = Steps { places: places(module, code), depth: *frame as usize + 1 };
+                let mut search = Search::new(steps, direction, from);
                 run(&mut |replay, end| search.run(replay, end))
             }
             Self::Depth(most) => {
@@ -234,6 +247,29 @@ impl Matches for Code {
     #[inline(always)]
     fn step(&self, step: &Step<'_>) -> bool {
         self.0[step.pc as usize]
+    }
+}
+
+/// For each position in the code whether it is wanted.
+fn places(module: &Module, wanted: &[u32]) -> Vec<bool> {
+    let mut places = vec![false; module.code().len()];
+    for pc in wanted {
+        if let Some(place) = places.get_mut(*pc as usize) {
+            *place = true;
+        }
+    }
+    places
+}
+
+struct Steps {
+    places: Vec<bool>,
+    depth: usize,
+}
+
+impl Matches for Steps {
+    #[inline(always)]
+    fn step(&self, step: &Step<'_>) -> bool {
+        step.depth < self.depth || (step.depth == self.depth && self.places[step.pc as usize])
     }
 }
 

@@ -273,3 +273,170 @@ fn errors_contain_no_control_characters() {
     let error = String::from_utf8(error).unwrap();
     assert!(error.contains("owned") && !error.trim_end().contains(char::is_control), "{error:?}");
 }
+
+/// The demo: one question leads from the crash to the faulty line.
+#[test]
+fn from_the_crash_to_the_faulty_line() {
+    let folder = tempfile::tempdir().unwrap();
+    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guests/c/build/O0/ledger.wasm");
+    assert!(module.exists(), "{} is missing, run `just guests`", module.display());
+    let file = folder.path().join("ledger.hsr").display().to_string();
+    let recording = run(&["record", "--output", &file, module.to_str().unwrap()], "");
+    let messages = String::from_utf8(recording.stderr).unwrap();
+    assert!(messages.contains("The program failed: out of bounds memory access"), "{messages}");
+    let ask = |all: &[&str]| {
+        let answer = run(&[&[all[0], &file], &all[1..]].concat(), "");
+        String::from_utf8([answer.stdout, answer.stderr].concat()).unwrap()
+    };
+    let tick = |text: &str| text.split_whitespace().nth(1).unwrap().to_owned();
+    let source = include_str!("../../../guests/c/ledger.c");
+    let line = |text: &str| source.lines().position(|line| line.contains(text)).unwrap() + 1;
+
+    let state = ask(&["state", "--variables"]);
+    let crash = format!("#0   largest_gap  ledger.c:{}  ", line("llabs("));
+    assert!(
+        state.contains(&crash) && state.contains("next: 0x21736573 -> <outside of the memory>"),
+        "{state}"
+    );
+    let write = ask(&["find", "--variable", "account->next"]);
+    let fault = format!("set_label  ledger.c:{}  ", line("= text[i]"));
+    assert!(write.contains(&fault), "{write}");
+
+    // The same variable from the place of the fault, one function up
+    let state = ask(&["state", "--variables", "--at", &tick(&write)]);
+    assert!(state.contains("i: int = 15\n") && state.contains("\"travel expenses!\"\n"), "{state}");
+    let next = ask(&["find", "--variable", "1:account->next", "--before", &tick(&write)]);
+    assert!(next.contains(&fault), "{next}");
+    let step = ask(&["find", "--step", "--before", &tick(&write)]);
+    assert!(step.contains(&fault) && tick(&step) != tick(&write), "{step}");
+    let place = format!("ledger.c:{}", line("first = account"));
+    let start = ask(&["find", "--line", &place, "--before", &tick(&write)]);
+    assert!(start.contains(&format!("open_account  {place}  ")), "{start}");
+    let after = ask(&["find", "--step", "--after", &tick(&start)]);
+    assert!(after.contains(&format!("open_account  ledger.c:{}  ", line("set_label(account"))), "{after}");
+
+    // Before its first line the function has not written its variables. What
+    // is there comes from other functions.
+    let place = format!("ledger.c:{}", line("long long largest = 0"));
+    let start = ask(&["find", "--line", &place]);
+    let other = ask(&["find", "--variable", "largest", "--before", &tick(&start)]);
+    assert!(other.contains("this call of the function does not write largest before"), "{other}");
+    let own = ask(&["find", "--variable", "largest", "--after", &tick(&start)]);
+    assert!(own.contains(&format!("largest_gap  {place}  ")), "{own}");
+
+    let comment = format!("ledger.c:{}", line("16 letters"));
+    let near = format!("The nearest lines with code: {} and {}", line("\"rent\""), line("\"travel"));
+    assert!(ask(&["find", "--line", &comment]).contains(&near));
+    assert!(ask(&["find", "--line", "other.c:1"]).contains("no source file"));
+    assert!(ask(&["find", "--variable", "other"]).contains("there is no variable other here"));
+    assert!(ask(&["find", "--variable", "account->other"]).contains("struct account has no field other"));
+    assert!(ask(&["find", "--variable", "9:account"]).contains("does not exist"));
+}
+
+#[test]
+fn a_program_without_debug_information() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name).display().to_string();
+    fs::write(path("test.wasm"), wat::parse_str(r#"(module (func (export "_start")))"#).unwrap()).unwrap();
+    run(&["record", "--output", &path("test.hsr"), &path("test.wasm")], "");
+    assert!(run(&["state", &path("test.hsr"), "--at", "0"], "").status.success());
+    for question in [&["state", "--variables"][..], &["find", "--step"], &["find", "--variable", "a"]] {
+        let answer = run(&[&[question[0], &path("test.hsr")], &question[1..]].concat(), "");
+        let error = String::from_utf8(answer.stderr).unwrap();
+        assert!(!answer.status.success() && error.contains("has no debug information"), "{error}");
+    }
+}
+
+/// Asks about the program `corners` at a call of `checkpoint`.
+struct Corners {
+    _folder: TempDir,
+    file: String,
+    stops: Vec<String>,
+}
+
+impl Corners {
+    fn new(level: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let module = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../guests/c/build")
+            .join(level)
+            .join("corners.wasm");
+        assert!(module.exists(), "{} is missing, run `just guests`", module.display());
+        let file = folder.path().join("corners.hsr").display().to_string();
+        assert!(run(&["record", "--output", &file, module.to_str().unwrap()], "").status.success());
+        let mut stops = vec!["0".to_owned()];
+        loop {
+            let last = stops.last().unwrap();
+            let next = run(&["find", &file, "--function", "checkpoint", "--after", last], "");
+            let text = String::from_utf8(next.stdout).unwrap();
+            let Some(tick) = text.split_whitespace().nth(1) else { break };
+            stops.push(tick.to_owned());
+        }
+        Self { _folder: folder, file, stops }
+    }
+
+    /// The write to a variable of the function that called `checkpoint`.
+    fn find(&self, variable: &str, direction: &str, stop: usize) -> String {
+        let variable = format!("1:{variable}");
+        let question = ["find", &self.file, "--variable", &variable, direction, &self.stops[stop]];
+        let answer = run(&question, "");
+        String::from_utf8([answer.stdout, answer.stderr].concat()).unwrap()
+    }
+}
+
+fn corners_line(text: &str) -> String {
+    let source = include_str!("../../../guests/c/corners.c");
+    format!("corners.c:{}  ", source.lines().position(|line| line.contains(text)).unwrap() + 1)
+}
+
+#[test]
+fn parts_of_variables() {
+    let corners = Corners::new("O0");
+    let find = |variable: &str, stop| corners.find(variable, "--before", stop);
+    let row = find("table[1]", 1);
+    assert!(row.contains("table[1]: int[4] = [40, 50, 60, 70]"), "{row}");
+    let item = find("table[1][2]", 1);
+    assert!(item.contains("table[1][2]: int = 60") && item.contains(&corners_line("table[i / 4]")), "{item}");
+    assert!(find("table[3]", 1).contains("there are only 3 items"));
+    assert!(find("table[1][2][0]", 1).contains("is no pointer and has no items"));
+    let field = find("bits.second", 1);
+    assert!(field.contains("bits.second: int = -3") && field.contains("shares its bytes"), "{field}");
+    // The caller has written the copy.
+    let copy = find("large.values[2]", 10);
+    assert!(copy.contains("large.values[2]: int = 3") && copy.contains("\nmain  corners.c:"), "{copy}");
+    // The inner variable of this name is not declared yet, and then it is.
+    assert!(find("value", 3).contains("value: int = 11"));
+    assert!(find("value", 4).contains("value: int = 4"));
+    // It belongs to the C library and is not visible here.
+    assert!(find("_gm_", 1).contains("there is no variable _gm_ here"));
+}
+
+#[test]
+fn a_place_that_changes_its_owner() {
+    let corners = Corners::new("O2");
+    // `third` gets the place of `second`, and `two` the one of `one`.
+    let next = corners.find("second", "--after", 6);
+    assert!(
+        next.contains("second: int = 102") && next.contains("nothing writes second after this tick"),
+        "{next}"
+    );
+    assert!(corners.find("first", "--before", 6).contains("it is not certain where first is"));
+    let before = corners.find("two[0]", "--before", 8);
+    assert!(before.contains("does not write two[0] before this tick"), "{before}");
+    let after = corners.find("two[0]", "--after", 8);
+    assert!(after.contains("\nfill  ") || after.contains(&corners_line("values[i] = start")), "{after}");
+    let written = corners.find("two[0]", "--before", 9);
+    assert!(written.contains(&corners_line("values[i] = start")), "{written}");
+}
+
+#[test]
+fn source_files_with_equal_names() {
+    let corners = Corners::new("O0");
+    let find = |line: &str| {
+        let answer = run(&["find", &corners.file, "--line", line], "");
+        String::from_utf8([answer.stdout, answer.stderr].concat()).unwrap()
+    };
+    assert!(find("corners.c:9").contains("checkpoint  corners.c:9"));
+    assert!(find("other/corners.c:4").contains("twice  other/corners.c:4"));
+    assert!(find("s.c:9").contains("no source file"));
+}

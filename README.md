@@ -2,7 +2,7 @@
 
 A time-travel debugger for WebAssembly programs. Record a program once, then move through its execution in both directions and ask who last wrote a value.
 
-**Status: under construction.** The virtual machine runs WebAssembly 2.0 programs without SIMD, counts every instruction and can stop at any of them. A run can be recorded and replayed bit for bit, on Windows and on Linux. Searches go backwards from any moment to the instruction that wrote a value. Source lines and the interface follow.
+**Status: under construction.** The virtual machine runs WebAssembly 2.0 programs without SIMD, counts every instruction and can stop at any of them. A run can be recorded and replayed bit for bit, on Windows and on Linux. Searches go backwards from any moment to the instruction that wrote a value. Source lines and variables of C and Rust programs are shown and can be searched for. The interface follows.
 
 ## Build
 
@@ -27,7 +27,11 @@ Programs are WebAssembly files for WASI preview 1, for example from `cargo build
 ## Go back in time
 
 ```sh
-hindsight state program.hsr --at 1200 --locals        # functions, parameters and locals
+hindsight state program.hsr --at 1200 --variables     # functions, lines and variables
+hindsight find program.hsr --variable "list[2].name"  # last write to a variable or a part of it
+hindsight find program.hsr --line main.c:40           # last time a line began
+hindsight find program.hsr --step --before 1200       # one source line back
+hindsight state program.hsr --at 1200 --locals        # parameters and locals of the module
 hindsight memory program.hsr 0x100 16 --at 1200       # bytes
 hindsight find program.hsr --memory 0x100:4           # last write to these bytes
 hindsight find program.hsr --local 1 --before 1200    # last write to a local
@@ -35,7 +39,24 @@ hindsight find program.hsr --function parse --before 1200
 hindsight find program.hsr --caller --before 1200
 ```
 
-A moment is the number of executed instructions. `--after` searches forwards. [How it works and how fast it is](docs/internals/time-travel.md).
+A moment is the number of executed instructions. `--after` searches forwards. [How it works and how fast it is](docs/internals/time-travel.md). Variables and lines need a program that was compiled with `-g`.
+
+### Example: a crash and its cause
+
+`guests/c/ledger.c` damages its list with a label that is too long, and crashes 8.6 million instructions later. `just guests` compiles it.
+
+```console
+$ hindsight record guests/c/build/O0/ledger.wasm
+The program failed: out of bounds memory access. 8601375 instructions, ...
+$ hindsight state ledger.hsr --variables
+#0   largest_gap  ledger.c:38  0x502  s8 = i64.load [s8 + 16]
+       account: struct account * = 0x11080 -> {label: "travel expen", next: 0x21736573 -> <outside of the memory>, ...
+$ hindsight find ledger.hsr --variable "account->next"
+tick 1082
+set_label  ledger.c:19  0x5bf  i32.store8 [s6 + 0], s5
+```
+
+Line 19 copies letters without looking at the size of the label.
 
 **A recording contains everything the program read**, also secrets. Look at it like that before you share it.
 
@@ -47,6 +68,7 @@ This is a debugger, not a sandbox for hostile programs in production.
 - [Small decisions](docs/DECISIONS.md)
 - [How the interpreter works](docs/internals/interpreter.md)
 - [Time travel](docs/internals/time-travel.md)
+- [Source level](docs/internals/source-level.md)
 - [The recording file](docs/format/hsr.md)
 - [Results of the official WebAssembly test suite](docs/testsuite.md)
 - [Version report](docs/versions.md)

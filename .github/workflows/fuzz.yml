@@ -1,6 +1,6 @@
 name: fuzz
 
-# Any file as a module or as a recording, and random programs against
+# Any file as a module, as a recording or as debug information, and random programs against
 # Wasmtime, for ten minutes each: when the machine changes, once a week, and on request.
 on:
   pull_request:
@@ -8,6 +8,7 @@ on:
       - crates/hs-diff/**
       - crates/hs-query/**
       - crates/hs-record/**
+      - crates/hs-symbols/**
       - crates/hs-vm/**
       - fuzz/**
       - .github/workflows/fuzz.yml
@@ -30,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [module, compare, recording]
+        target: [module, compare, recording, symbols]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -47,10 +48,19 @@ jobs:
         env:
           KEEP_RECORDINGS: ${{ github.workspace }}/fuzz/corpus/recording
         run: cargo test --locked -p hs-record --test recordings every_way_to_end
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.target == 'symbols'
+        with:
+          node-version: 26.15.1
+      - name: Start from real programs
+        if: matrix.target == 'symbols'
+        run: |
+          node scripts/build-c-guests.mjs
+          for level in O0 O2; do cp "guests/c/build/$level/shapes.wasm" "fuzz/corpus/symbols/$level.wasm"; done
       - name: Fuzz for 10 minutes
         run: >
           cargo "+$FUZZ_TOOLCHAIN" fuzz run "$TARGET" --
-          -max_total_time=600 -max_len=65536 -timeout=20 -rss_limit_mb=6000
+          -max_total_time=600 -max_len=${{ matrix.target == 'symbols' && 200000 || 65536 }} -timeout=20 -rss_limit_mb=6000
           -print_final_stats=1
       - name: Keep the failing input
         if: failure()

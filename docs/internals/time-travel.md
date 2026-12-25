@@ -49,10 +49,10 @@ cargo run --release -p hs-query --example measure -- guests/rust/target/wasm32-w
 
 | Million ticks between snapshots | File | Seek anywhere | Seek 20 million further | One step back | Last write to 8 bytes |
 |---|---|---|---|---|---|
-| 25 to 100 | 1642 MB | 203 ms | 82 ms | 29 ms | 513 ms |
-| 50 to 200 | 1113 MB | 261 ms | 83 ms | 27 ms | 587 ms |
-| 50 to 400 (default) | 814 MB | 314 ms | 67 ms | 22 ms | 981 ms |
+| 25 to 100 | 1642 MB | 152 ms | 52 ms | 14 ms | 254 ms |
+| 50 to 200 | 1113 MB | 178 ms | 53 ms | 15 ms | 298 ms |
+| 50 to 400 (default) | 814 MB | 246 ms | 60 ms | 15 ms | 795 ms |
 
-The time of a search includes all segments it had to replay. Recording took between 0.9 and 1.3 times as long as running without it; the differences between runs are as large as the overhead.
+The time of a search includes all segments it had to replay. Recording took between 1.0 and 1.4 times as long as running without it; the differences between runs are as large as the overhead. An earlier run on the same computer under load gave times that were up to twice as long.
 
 The goal for a seek is 100 ms, and it is not reached yet. About 60 to 100 ms go into loading the snapshot, the rest into executing instructions up to the target. Closer snapshots cost much space and help little. The compiler is meant to shorten the second part.

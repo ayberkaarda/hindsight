@@ -1,0 +1,34 @@
+---
+source: crates/hs-query/tests/source.rs
+expression: first.text
+---
+stop 1
+  corners::checkpoint corners.rs:10
+    parameter number: u32 = <the function has not stored it yet>
+  corners::pointers corners.rs:44
+    parameter index: usize = 1
+    shared: Rc<str> = {ptr: {pointer: {data_ptr: @ -> {strong: {value: {value: …}}, weak: {value: {value: …}}, value: <the debug information is not supported here>}, length: 5}}, phantom: (), alloc: ()}
+    moves: Vec<corners::strategy::Move> = [{from: 65, to: 66}, {from: 67, to: 68}]
+    texts: Vec<alloc::borrow::Cow<str>> = [Borrowed("abc"), Owned("defg")]
+    boxes: Vec<alloc::boxed::Box<str>> = ["one", "three"]
+    numbers: alloc::boxed::Box<[i64]> = [-1, 2]
+    whole: Tail<[u32; 3]> = {head: 42, rest: [1, 2, 3]}
+    tail: &corners::Tail<[u32]> = {data_ptr: @ -> {head: 42, rest: <the debug information is not supported here>}, length: 3}
+    nothing: [(); 3] = [(), (), ()]
+  corners::main corners.rs:66
+stop 2
+  corners::checkpoint corners.rs:10
+    parameter number: u32 = <the function has not stored it yet>
+  corners::values corners.rs:58
+    parameter flag: bool = true
+    signed: [Signed; 2] = [Below(5), Above(9)]
+    late: u64 = 72618570571317249 (it may have no value yet)
+  corners::main corners.rs:66
+stop 3
+  corners::checkpoint corners.rs:10
+    parameter number: u32 = <the function has not stored it yet>
+  corners::values corners.rs:60
+    parameter flag: bool = true
+    signed: [Signed; 2] = [Below(5), Above(9)]
+    late: u64 = 5
+  corners::main corners.rs:66

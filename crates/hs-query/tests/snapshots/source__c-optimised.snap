@@ -1,0 +1,64 @@
+---
+source: crates/hs-query/tests/source.rs
+expression: second.text
+---
+stop 1
+  checkpoint shapes.c:35
+    parameter number: int = 1
+  numbers shapes.c:42
+    parameter small: signed char = <optimised out>
+    parameter large: unsigned long long = 1099511627776
+    parameter ratio: float = 0.5
+    parameter yes: _Bool = true
+    parameter letter: char = 65 'A'
+    half: double = 0.25
+    sum: long long = <optimised out>
+    values: short[2][3] = <optimised out>
+  main shapes.c:80
+    parent: struct drawing = {title: "street", author: @ -> "nobody", corners: [{x: 0, y: 0}, {x: 0, y: 0}], color: BLUE, word: {whole: 0, bytes: [0, 0, 0, 0]}, visible: 0, layer: 0, shift: 0, parent: @, measure: @}
+    small: signed char = -5
+    drawing: struct drawing = <optimised out>
+    sum: long long = <optimised out>
+stop 2
+  checkpoint shapes.c:35
+    parameter number: int = 2
+  length_of shapes.c:50 (inlined)
+    parameter text: char * = @ -> "" (its place may hold something else by now)
+    length: int = 0 (the compiler kept only this constant)
+  measure shapes.c:56
+    parameter drawing: struct drawing * = <optimised out>
+    letters: int = 5
+    width: double = <optimised out>
+  main shapes.c:81
+    parent: struct drawing = {title: "street", author: @ -> "nobody", corners: [{x: 0, y: 0}, {x: 0, y: 0}], color: BLUE, word: {whole: 0, bytes: [0, 0, 0, 0]}, visible: 0, layer: 0, shift: 0, parent: @, measure: @}
+    small: signed char = -5
+    drawing: struct drawing = <optimised out>
+    sum: long long = 1099511627771
+stop 3
+  checkpoint shapes.c:35
+    parameter number: int = 3
+  measure shapes.c:60
+    parameter drawing: struct drawing * = <optimised out>
+    letters: int = 5
+    width: double = <optimised out>
+    round: int = 0 (hidden)
+    round: int = 40 (the compiler kept only this constant)
+  main shapes.c:81
+    parent: struct drawing = {title: "street", author: @ -> "nobody", corners: [{x: 0, y: 0}, {x: 0, y: 0}], color: BLUE, word: {whole: 0, bytes: [0, 0, 0, 0]}, visible: 0, layer: 0, shift: 0, parent: @, measure: @}
+    small: signed char = -5
+    drawing: struct drawing = <optimised out>
+    sum: long long = 1099511627771
+stop 4
+  checkpoint shapes.c:35
+    parameter number: int = 3
+  measure shapes.c:60
+    parameter drawing: struct drawing * = <optimised out>
+    letters: int = 5
+    width: double = <optimised out>
+    round: int = 1 (hidden)
+    round: int = 40 (the compiler kept only this constant)
+  main shapes.c:81
+    parent: struct drawing = {title: "street", author: @ -> "nobody", corners: [{x: 0, y: 0}, {x: 0, y: 0}], color: BLUE, word: {whole: 0, bytes: [0, 0, 0, 0]}, visible: 0, layer: 0, shift: 0, parent: @, measure: @}
+    small: signed char = -5
+    drawing: struct drawing = <optimised out>
+    sum: long long = 1099511627771
