@@ -266,6 +266,7 @@ fn every_write_stops_a_run_once() {
             let (reason, function, _) = editor.go(command);
             (reason == "data breakpoint").then_some(function)
         })
+        .take(10)
         .collect::<Vec<_>>()
     };
     assert_eq!(stops(&mut editor, "reverseContinue"), ["main", "write", "write", "write"]);

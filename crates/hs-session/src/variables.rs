@@ -5,7 +5,7 @@ use hs_symbols::{Doubt, Missing, Place, Value, Variable, tuple_field};
 use hs_vm::{Module, ValType};
 
 use crate::ask::Subject;
-use crate::view::{DoubtView, MissingView, PartView, PlaceView, ValueView, VariableView};
+use crate::view::{DoubtView, FormView, MissingView, PartView, PlaceView, ValueView, VariableView};
 use crate::{Session, SessionError};
 
 /// Characters of a value in one line
@@ -137,7 +137,18 @@ fn value(value: &Value, path: Option<&str>, targets: usize, frame: usize) -> Val
         }),
         _ => None,
     };
-    ValueView { text: short(value.to_string()), missing, parts }
+    let form = match value {
+        Value::Signed(_) => FormView::Signed,
+        Value::Unsigned(_) => FormView::Unsigned,
+        Value::Float(_) | Value::Single(_) => FormView::Float,
+        Value::Bool(_) => FormView::Bool,
+        Value::Char(_) => FormView::Char,
+        Value::Letter(_, false) => FormView::Letter,
+        Value::Letter(_, true) => FormView::SignedLetter,
+        Value::Pointer(..) => FormView::Pointer,
+        _ => FormView::Other,
+    };
+    ValueView { text: short(value.to_string()), form, missing, parts }
 }
 
 fn short(mut text: String) -> String {
@@ -156,12 +167,20 @@ fn locals(module: &Module, position: &Position, frame: usize) -> Vec<VariableVie
             ty: type_name(ty).to_owned(),
             parameter: index < usize::from(position.parameters),
             hidden: false,
-            value: ValueView { text, missing: None, parts: Vec::new() },
+            value: ValueView { text, form: form_of(ty), missing: None, parts: Vec::new() },
             doubt: None,
             subject: Some(Subject::Local { frame, index: index as u16 }),
             place: None,
         })
         .collect()
+}
+
+fn form_of(ty: ValType) -> FormView {
+    match ty {
+        ValType::I32 | ValType::I64 => FormView::Signed,
+        ValType::F32 | ValType::F64 => FormView::Float,
+        ValType::FuncRef | ValType::ExternRef => FormView::Other,
+    }
 }
 
 fn type_name(ty: ValType) -> &'static str {

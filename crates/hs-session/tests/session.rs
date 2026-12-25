@@ -9,7 +9,7 @@ use hs_query::{Cancel, QueryError, Timeline};
 use hs_record::{Meta, Options, Replay, record};
 use hs_session::{
     Breakpoint, Direction, OutcomeView, PartView, Reached, Session, SessionError, SlotKind, Sources, Step,
-    Subject, TrapView, ValueView,
+    Subject, TrapView, ValueView, VariableView,
 };
 use hs_vm::{Limits, Module};
 use hs_wasi::{Config, Directory, Wasi};
@@ -347,6 +347,17 @@ fn all_paths_lead_to_their_values() {
                 let frames = session.state(&mut timeline, tick, &cancel).unwrap().frames.len();
                 for frame in 0..frames.min(3) {
                     let variables = session.variables(&mut timeline, tick, frame, &cancel).unwrap();
+                    // A variable with a certain value got it from a write. An array gets
+                    // it from another function, which may not have begun yet.
+                    let plain = |found: &&VariableView| found.doubt.is_none() && found.value.parts.is_empty();
+                    for subject in variables.iter().filter(plain) {
+                        let Some(subject) = &subject.subject else { continue };
+                        match session.ask(&mut timeline, subject, Direction::Back, tick, &cancel) {
+                            // A static one can still have its first value.
+                            Ok(_) | Err(SessionError::NoPlace { .. } | SessionError::Shared { .. }) => {}
+                            Err(error) => panic!("{name} {level} {subject:?} at {tick}: {error}"),
+                        }
+                    }
                     let parts: Vec<_> = variables
                         .into_iter()
                         .map(|variable| PartView {
@@ -506,4 +517,19 @@ fn the_access_is_what_the_instruction_changes() {
         writes += usize::from(!changed.is_empty());
     }
     assert_eq!((writes, reads), (6, vec![(4, 4)]));
+}
+
+#[test]
+fn backwards_from_the_end_of_a_program_that_returned() {
+    let cancel = Cancel::default();
+    let session = c_program("places", "O0", Sources::new(vec![guests()]));
+    let end = session.recording().end();
+    let mut timeline = Timeline::new(session.recording());
+    assert!(session.state(&mut timeline, end, &cancel).unwrap().frames.is_empty());
+    let mut go = |step| session.step(&mut timeline, step, &[], end, &cancel).unwrap().tick;
+    assert_eq!(go(Step::InstructionBack), Some(end - 1));
+    assert_eq!((go(Step::Instruction), go(Step::OutBack)), (None, None));
+    let (line, into) = (go(Step::LineBack).unwrap(), go(Step::IntoBack).unwrap());
+    assert!(line < end && into < end);
+    assert_eq!(place(&session, &mut timeline, into).0, "main");
 }

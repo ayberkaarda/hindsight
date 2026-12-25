@@ -248,6 +248,8 @@ pub struct PlaceView {
 pub struct ValueView {
     /// The value in one line, shortened if it is long
     pub text: String,
+    /// How its bytes are to be read
+    pub form: FormView,
     /// Why there is no value
     pub missing: Option<MissingView>,
     /// The fields, items or the target of a pointer
@@ -265,6 +267,31 @@ pub struct PartView {
     pub subject: Option<Subject>,
     /// The value
     pub value: ValueView,
+}
+
+/// How the bytes of a value are to be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum FormView {
+    /// A signed integer
+    Signed,
+    /// An unsigned integer
+    Unsigned,
+    /// A number with a fraction
+    Float,
+    /// True or false
+    Bool,
+    /// A Unicode character
+    Char,
+    /// An unsigned byte that can be a letter
+    Letter,
+    /// A signed byte that can be a letter
+    SignedLetter,
+    /// An address in the memory
+    Pointer,
+    /// Something with parts, or without a value
+    Other,
 }
 
 /// Why there is no value.
