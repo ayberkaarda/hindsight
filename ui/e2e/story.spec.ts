@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Page, Request } from "@playwright/test";
 import { expect, openCrash, test, tick, title } from "./hindsight.ts";
 
 const faulty = "Line 48 in add() wrote n->next, 140,104,270 ticks earlier";
@@ -141,7 +141,7 @@ test("the memory answers who wrote its bytes", async ({ page, serve }) => {
   await expect(title(page)).toHaveText(/^Line 48 in add\(\) wrote 0x0010b778/);
 });
 
-test("dragging asks for one state at a time and ends at the last place", async ({ page, serve }) => {
+test("dragging never piles up requests and ends at the last place", async ({ page, serve }) => {
   await openCrash(page, await serve("demo"));
   await page.waitForLoadState("networkidle");
   let running = 0;
@@ -150,17 +150,31 @@ test("dragging asks for one state at a time and ends at the last place", async (
   page.on("request", (request) => {
     if (isState(request.url())) most = Math.max(most, (running += 1));
   });
-  page.on("requestfinished", (request) => {
+  const over = (request: Request) => {
     if (isState(request.url())) running -= 1;
+  };
+  page.on("requestfinished", over);
+  page.on("requestfailed", over);
+  // Slow answers, so that requests would pile up if they did not wait.
+  await page.route("**/api/state*", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The page can have given up the request meanwhile.
+    await route.continue().catch(() => undefined);
   });
   const slider = page.getByRole("slider", { name: "Position in the recording" });
   const box = await slider.boundingBox();
   if (!box) throw new Error("the timeline is not visible");
   await page.mouse.move(box.x + box.width - 10, box.y + 40);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2, box.y + 40, { steps: 60 });
+  const way = box.width / 2 - 10;
+  for (const part of [1, 2, 3, 4, 5, 6]) {
+    await page.mouse.move(box.x + box.width - 10 - (way * part) / 6, box.y + 40, { steps: 10 });
+    // In a short rest the lanes begin to ask for the ticks around.
+    await page.waitForTimeout(150);
+  }
   await page.mouse.up();
   await expect(title(page)).toHaveText(/after opening vol4.txt$/);
   await page.waitForLoadState("networkidle");
-  expect(most).toBe(1);
+  // One for the position, and one of the lanes that is being given up.
+  expect(most).toBeLessThanOrEqual(2);
 });
