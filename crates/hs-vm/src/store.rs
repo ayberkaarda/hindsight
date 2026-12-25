@@ -28,7 +28,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { memory_pages: 16_384, table_entries: 10_000_000, stack_slots: 1 << 20, call_depth: 1 << 17 }
+        Self { memory_pages: 16_384, table_entries: 1_000_000, stack_slots: 1 << 20, call_depth: 1 << 17 }
     }
 }
 

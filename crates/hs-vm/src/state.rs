@@ -64,30 +64,51 @@ impl Machine {
     /// Slots that can still be read. A function may have more slots than the
     /// function it calls, so all frames count, not only the last one.
     fn used_slots(&self) -> usize {
-        if self.frames.is_empty() {
-            let ty = self.outermost.and_then(|func| self.store.func_type(func));
-            return ty.map_or(0, |ty| ty.results.len());
-        }
-        let mut used = 0;
-        let (mut instance, mut pc, mut base) = (self.instance, self.pc, self.base);
-        for frame in self.frames.iter().rev() {
-            used = used.max(self.frame_end(instance, pc, base).unwrap_or(0));
-            (instance, pc, base) = (frame.return_instance, frame.return_pc, frame.return_base);
-        }
-        used
+        self.checked_slots(self.outermost, &self.frames, (self.instance, self.pc, self.base)).unwrap_or(0)
     }
 
-    /// The slot behind a frame. Before `Enter` only the arguments count: the
-    /// other slots still hold what an earlier function left there.
-    fn frame_end(&self, instance: u32, pc: u32, base: u32) -> Option<usize> {
-        let module = &self.store.instances.get(instance as usize)?.module;
-        let function = &module.functions[module.function_at(pc)?];
-        let slots = if pc == function.code.start {
-            module.types[function.ty as usize].params.len()
-        } else {
-            usize::from(function.slots)
-        };
-        Some(base as usize + slots)
+    /// The same for any frames, with all checks that the interpreter relies
+    /// on. `last` is instance, position and first slot of the last frame.
+    fn checked_slots(
+        &self,
+        outermost: Option<u32>,
+        frames: &[Frame],
+        last: (u32, u32, u32),
+    ) -> Result<usize, &'static str> {
+        let limit = self.store.limits.stack_slots;
+        let ty = |func| self.store.func_type(func).ok_or("the first function");
+        if frames.is_empty() {
+            return Ok(outermost.map(ty).transpose()?.map_or(0, |ty| ty.results.len()));
+        }
+        outermost.map(ty).transpose()?;
+        let mut used = 0;
+        let (mut instance, mut pc, mut base) = last;
+        for (index, frame) in frames.iter().enumerate().rev() {
+            let module = &self.store.instances.get(instance as usize).ok_or("an instance")?.module;
+            let function = module.function_at(pc).ok_or("a position in the code")?;
+            let function = &module.functions[function];
+            // Before `Enter` only the arguments count: the other slots still
+            // hold what an earlier function left there. The limit has not been
+            // checked for them, so they may lie behind it.
+            let end = if pc == function.code.start && index + 1 == frames.len() {
+                if base > limit {
+                    return Err("the position of a frame");
+                }
+                base as usize + module.types[function.ty as usize].params.len()
+            } else {
+                let end = base as usize + usize::from(function.slots);
+                if end > limit as usize {
+                    return Err("the position of a frame");
+                }
+                end
+            };
+            if (frame.return_pc == OUTSIDE) != (index == 0) {
+                return Err("a return position");
+            }
+            used = used.max(end);
+            (instance, pc, base) = (frame.return_instance, frame.return_pc, frame.return_base);
+        }
+        Ok(used)
     }
 
     /// Takes over a state. The machine must come from the same module and
@@ -154,24 +175,13 @@ impl Machine {
         {
             return Err("number of segments");
         }
-        if state.outermost.is_some_and(|func| store.func_type(func).is_none()) {
-            return Err("the first function");
+        if state.frames.len() > limits.call_depth as usize + 1 {
+            return Err("the number of frames");
         }
-        if state.stack.len() > self.stack.len() || state.frames.len() > limits.call_depth as usize + 1 {
-            return Err("size of the stack");
-        }
-        let (mut instance, mut pc, mut base) = (state.instance, state.pc, state.base);
-        for (index, frame) in state.frames.iter().enumerate().rev() {
-            let end = self.frame_end(instance, pc, base).ok_or("a position in the code")?;
-            // The arguments of a function that has not checked the limit yet
-            // may lie behind it.
-            if base > limits.stack_slots || end > self.stack.len() {
-                return Err("position of a frame");
-            }
-            if (frame.return_pc == OUTSIDE) != (index == 0) {
-                return Err("a return position");
-            }
-            (instance, pc, base) = (frame.return_instance, frame.return_pc, frame.return_base);
+        // A shorter stack would leave slots of an earlier state behind.
+        let last = (state.instance, state.pc, state.base);
+        if state.stack.len() != self.checked_slots(state.outermost, &state.frames, last)? {
+            return Err("the size of the stack");
         }
         Ok(())
     }
