@@ -1,8 +1,16 @@
 import { cpp } from "@codemirror/lang-cpp";
 import { rust } from "@codemirror/lang-rust";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { Compartment, EditorState, RangeSetBuilder, type Extension } from "@codemirror/state";
-import { Decoration, EditorView, GutterMarker, gutterLineClass, lineNumbers, WidgetType } from "@codemirror/view";
+import { Compartment, EditorState, RangeSetBuilder, Text, type Extension } from "@codemirror/state";
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  gutterLineClass,
+  highlightSpecialChars,
+  lineNumbers,
+  WidgetType,
+} from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { SourceView } from "../bindings/SourceView.ts";
 
@@ -98,18 +106,21 @@ function language(path: string): Extension {
   return /\.(c|h|cc|cpp|cxx|hpp|hh)$/i.test(path) ? cpp() : [];
 }
 
-function marking(state: EditorState, code: readonly number[], { line, kind, values, breakpoints }: Marks): Extension {
-  const gutter = new RangeSetBuilder<GutterMarker>();
-  for (let number = 1; number <= state.doc.lines; number += 1) {
-    const classes = [
-      ...(code.includes(number) ? ["code"] : []),
-      ...(breakpoints.includes(number) ? ["breakpoint"] : []),
-      ...(number === line ? [kind] : []),
-    ].join(" ");
-    const { from } = state.doc.line(number);
-    if (classes !== "") gutter.add(from, from, new LineClass(classes));
+/** Gives lines a class in the gutter. */
+function lineClass(doc: Text, lines: readonly number[], name: string): Extension {
+  const mark = new LineClass(name);
+  const builder = new RangeSetBuilder<GutterMarker>();
+  const sorted = [...new Set(lines)].filter((line) => line >= 1 && line <= doc.lines).sort((a, b) => a - b);
+  for (const line of sorted) {
+    const { from } = doc.line(line);
+    builder.add(from, from, mark);
   }
-  const extensions = [gutterLineClass.of(gutter.finish())];
+  return gutterLineClass.of(builder.finish());
+}
+
+/** Only what changes with a step. The lines with code can be many and stay the same. */
+function marking(state: EditorState, { line, kind, values, breakpoints }: Marks): Extension {
+  const extensions = [lineClass(state.doc, breakpoints, "breakpoint"), lineClass(state.doc, line === null ? [] : [line], kind)];
   if (line !== null && line >= 1 && line <= state.doc.lines) {
     const { from, to } = state.doc.line(line);
     const band = Decoration.line({ class: kind }).range(from);
@@ -130,11 +141,12 @@ export function openEditor(host: HTMLElement, source: SourceView, label: string,
   const parent = document.createElement("div");
   parent.style.height = "100%";
   root.replaceChildren(parent);
+  const doc = Text.of(source.text.split(/\r\n?|\n/));
   const view = new EditorView({
     root,
     parent,
     state: EditorState.create({
-      doc: source.text,
+      doc,
       extensions: [
         EditorState.readOnly.of(true),
         EditorView.contentAttributes.of({
@@ -150,6 +162,16 @@ export function openEditor(host: HTMLElement, source: SourceView, label: string,
               onToggle(view.state.doc.lineAt(block.from).number);
               return true;
             },
+          },
+        }),
+        lineClass(doc, source.code, "code"),
+        // Shows marks for the direction of text, which could make code look like other code.
+        highlightSpecialChars({
+          addSpecialChars: /[\u202a-\u202c\u2068]/,
+          render: () => {
+            const mark = document.createElement("span");
+            mark.textContent = "\ufffd";
+            return mark;
           },
         }),
         language(source.path),
@@ -174,7 +196,7 @@ export function openEditor(host: HTMLElement, source: SourceView, label: string,
   return {
     mark: (next) => {
       const { state } = view;
-      view.dispatch({ effects: marks.reconfigure(marking(state, source.code, next)) });
+      view.dispatch({ effects: marks.reconfigure(marking(state, next)) });
       if (next.line === null || next.line === shown || next.line > state.doc.lines) return;
       shown = next.line;
       const { from } = state.doc.line(next.line);

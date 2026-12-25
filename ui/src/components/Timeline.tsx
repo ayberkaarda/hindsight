@@ -35,6 +35,8 @@ function visible(opened: ProfileView["opened"], end: number, width: number) {
 const Picture = memo(function Picture({ overview, width }: { overview: Overview; width: number }) {
   const { t, language, number } = useText();
   const profile = useDebuggerState((state) => state.profile);
+  const failed = useDebuggerState((state) => state.profileFailed);
+  const waiting = t(failed ? "timeline.failed" : "timeline.measuring");
   const { end } = overview;
   const deep = profile && deepest(profile);
   const average = profile && profile.average.reduce((sum, value) => sum + value, 0) / profile.average.length;
@@ -77,7 +79,7 @@ const Picture = memo(function Picture({ overview, width }: { overview: Overview;
                   tick: deep.tick,
                   average: number(average, { maximumFractionDigits: 1 }),
                 })
-              : t("timeline.measuring")
+              : waiting
           }
         >
           {profile && deep && (
@@ -88,7 +90,7 @@ const Picture = memo(function Picture({ overview, width }: { overview: Overview;
           )}
         </svg>
         <span
-          className="absolute bottom-0 text-note whitespace-nowrap text-quiet narrow:hidden"
+          className={`absolute bottom-0 text-note whitespace-nowrap text-quiet ${deep ? "narrow:hidden" : ""}`}
           aria-hidden="true"
           style={
             deepLeft > 90
@@ -96,7 +98,7 @@ const Picture = memo(function Picture({ overview, width }: { overview: Overview;
               : { left: `${String((deep?.from ?? 0) * 100)}%`, marginLeft: deep ? 60 : 8 }
           }
         >
-          {deep ? t("timeline.deep", { depth: deep.depth }) : t("timeline.measuring")}
+          {deep ? t("timeline.deep", { depth: deep.depth }) : waiting}
         </span>
       </div>
       <div className="relative h-[18px] border-t border-rule font-mono text-[12px] leading-[17px] text-quiet" aria-hidden="true">
@@ -153,7 +155,7 @@ function Cursor({ end, width }: { end: number; width: number }) {
         type="range"
         className="scrub top-[17px] -left-2 h-[108px] w-[calc(100%+16px)]"
         min={0}
-        max={sliderSteps}
+        max={sliderSteps(end)}
         step={1}
         value={tickToSlider(position, end)}
         aria-label={t("timeline.position")}

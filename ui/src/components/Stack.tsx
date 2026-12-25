@@ -1,7 +1,8 @@
 import { omittedFrames } from "../debugger/frames.ts";
 import { stopHere } from "../debugger/trail.ts";
 import { hex } from "../format.ts";
-import { plural, useText } from "../i18n/index.ts";
+import { useText } from "../i18n/index.ts";
+import { usable } from "./buttons.ts";
 import { useDebugger, useDebuggerState } from "./context.ts";
 import { Icon } from "./icons.tsx";
 import { functionName } from "./names.ts";
@@ -14,6 +15,9 @@ function Frames() {
   const symbols = useDebuggerState((state) => state.overview.symbols);
   if (!moment) return null;
   const omitted = omittedFrames(moment.state);
+  if (moment.state.frames.length === 0) {
+    return <p className="px-5 text-[13px] leading-[19px] text-quiet">{t("stack.none")}</p>;
+  }
   return (
     <>
       <ol className="font-mono">
@@ -42,7 +46,7 @@ function Frames() {
       </ol>
       {omitted > 0 && (
         <p className="px-5 pt-1 text-small text-quiet">
-          {t(plural(omitted, "stack.omittedOne", "stack.omitted"), { count: omitted })}
+          {t("stack.omitted", { count: omitted })}
         </p>
       )}
     </>
@@ -64,24 +68,22 @@ function Jumps() {
             <button
               type="button"
               className="button button-icon"
-              disabled={current === 0}
               aria-label={t("jumps.back")}
               title={`${t("jumps.back")} (Alt+${t("key.left")})`}
-              onClick={() => {
+              {...usable(current !== 0, () => {
                 debug.jump(-1);
-              }}
+              })}
             >
               <Icon shape="back" />
             </button>
             <button
               type="button"
               className="button button-icon"
-              disabled={at === stops.length - 1}
               aria-label={t("jumps.forward")}
               title={`${t("jumps.forward")} (Alt+${t("key.right")})`}
-              onClick={() => {
+              {...usable(at < stops.length - 1, () => {
                 debug.jump(1);
-              }}
+              })}
             >
               <Icon shape="forward" />
             </button>

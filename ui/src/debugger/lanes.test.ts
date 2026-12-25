@@ -10,6 +10,7 @@ const row = (head: string, outside = false): Row => ({
   text: null,
   outside,
   ty: null,
+  form: "signed",
   missing: null,
   doubt: null,
   hidden: false,
@@ -63,6 +64,17 @@ describe("lanes", () => {
     expect(lanes.map(({ kind }) => kind)).toEqual(["line", "value", "memory", "bytes"]);
     expect(text(lanes[0]?.cells ?? [])).toEqual(["9/known 0-1", "8/known 1-2", "9/known 2-3", "9/bad 3-4"]);
     expect(text(lanes[1]?.cells ?? [])).toEqual(["/none 0-2", "7/known 2-3", "0x63746f62/bad 3-4"]);
+  });
+
+  it("mark a value that can be an old one", () => {
+    const facts = [
+      fact(1, 9, { row: { ...row("5"), doubt: "unset" } }),
+      fact(2, 9, { row: { ...row("5"), doubt: "reused" } }),
+      fact(3, 9, { row: row("5") }),
+      fact(4, 9, { row: { ...row("5"), doubt: "constant" } }),
+    ];
+    const lanes = lanesOf({ facts, symbols: true, trap: null, label: "n", answered: null }, 3);
+    expect(text(lanes[1]?.cells ?? [])).toEqual(["5/doubt 0-2", "5/known 2-4"]);
   });
 
   it("show the bytes of an answer one by one", () => {

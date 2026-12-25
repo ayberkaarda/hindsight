@@ -1,6 +1,6 @@
 import type { CodeView } from "../bindings/CodeView.ts";
 import { distanceOf, machineParts } from "../debugger/code.ts";
-import { hex } from "../format.ts";
+import { hex, readable } from "../format.ts";
 import { useText } from "../i18n/index.ts";
 import { useDebugger, useDebuggerState } from "./context.ts";
 import type { Shown } from "./hooks.ts";
@@ -37,7 +37,7 @@ export function Bytecode({ shown, title }: { shown: Shown; title: string }) {
           <div className={`instruction grid-cols-[50px_38px_minmax(230px,1fr)_40px] slim:grid-cols-[42px_30px_minmax(170px,1fr)_36px] ${band(code)}`}>
             <span className="text-quiet">{symbols ? (code.line ?? "") : hex(code.offset, 4)}</span>
             <span className="text-quiet">{code.position}</span>
-            <span>{code.text}</span>
+            <span>{readable(code.text)}</span>
             <span className="text-right">
               {distance === 0
                 ? t("lanes.now")

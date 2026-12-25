@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Reader } from "../api/reader.ts";
+import type { DoubtView } from "../bindings/DoubtView.ts";
 import type { StateView } from "../bindings/StateView.ts";
+import type { VariableView } from "../bindings/VariableView.ts";
 import { distanceOf, machineParts, readDistances, valuesInLine } from "./code.ts";
 import { rowsOf } from "./values.ts";
 
@@ -27,18 +29,23 @@ it("separates the position of a machine instruction", () => {
 });
 
 describe("values in a line", () => {
-  const variable = (name: string, text: string) => ({
+  const variable = (name: string, text: string, doubt: DoubtView | null = null): VariableView => ({
     name,
     parameter: false,
     hidden: false,
     ty: "int",
-    doubt: null,
+    doubt,
     subject: null,
     place: null,
-    value: { text, missing: null, parts: [] },
+    value: { text, form: "signed", missing: null, parts: [] },
   });
   it("are those of its variables", () => {
     const rows = rowsOf([variable("n", "5"), variable("len", "7")]);
     expect(valuesInLine("while (n != next)", rows).map(({ label }) => label)).toEqual(["n"]);
+  });
+
+  it("are only the certain ones", () => {
+    const rows = rowsOf([variable("a", "1", "reused"), variable("b", "2", "unset"), variable("c", "3", "constant")]);
+    expect(valuesInLine("a + b + c", rows).map(({ label }) => label)).toEqual(["c"]);
   });
 });

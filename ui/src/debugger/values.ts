@@ -1,10 +1,11 @@
 import type { DoubtView } from "../bindings/DoubtView.ts";
+import type { FormView } from "../bindings/FormView.ts";
 import type { MissingView } from "../bindings/MissingView.ts";
 import type { PartView } from "../bindings/PartView.ts";
 import type { PlaceView } from "../bindings/PlaceView.ts";
 import type { Subject } from "../bindings/Subject.ts";
 import type { VariableView } from "../bindings/VariableView.ts";
-import { hex, hexBytes, letters, littleEndian } from "../format.ts";
+import { hex, hexBytes, letters, littleEndian, readable } from "../format.ts";
 
 /** A variable, or a part of one, as a line in a list. */
 export interface Row {
@@ -18,6 +19,8 @@ export interface Row {
   text: string | null;
   outside: boolean;
   ty: string | null;
+  /** How its bytes are to be read */
+  form: FormView;
   missing: MissingView | null;
   doubt: DoubtView | null;
   hidden: boolean;
@@ -36,27 +39,29 @@ function describe(text: string): Pick<Row, "head" | "target" | "text" | "outside
   const value = Number.parseInt(address, 16);
   const outside = target?.startsWith("<outside") ?? false;
   const bytes = [0, 8, 16, 24].map((shift) => (value >>> shift) & 255);
-  const readable = outside && !letters(bytes).includes("·");
+  const words = outside && !letters(bytes).includes("·");
   return {
     head: address.length <= 10 ? hex(value) : address,
     target: outside || target === undefined || target === "()" ? null : target,
-    text: readable ? letters(bytes) : null,
+    text: words ? letters(bytes) : null,
     outside,
   };
 }
 
 /** A local of a program without debug information. */
-function slot(variable: VariableView): Pick<Row, "label" | "head" | "target"> {
+function slot(variable: VariableView): Pick<Row, "label" | "head" | "target" | "form"> {
   const { ty, value } = variable;
   const bits = ty === "i32" ? 32 : ty === "i64" ? 64 : null;
   const digits = bits && BigInt.asUintN(bits, BigInt(value.text)).toString(16).padStart(bits / 4, "0");
-  return { label: `s${variable.name}`, head: digits ? `0x${digits}` : value.text, target: digits ? value.text : null };
+  // The bytecode knows no signs, so whole numbers are written like addresses.
+  const form = digits ? "pointer" : value.form;
+  return { label: `s${variable.name}`, head: digits ? `0x${digits}` : value.text, target: digits ? value.text : null, form };
 }
 
 function partLabel(parent: string, pointer: boolean, part: PartView): string {
-  if (part.subject?.kind === "variable") return part.subject.path;
+  if (part.subject?.kind === "variable") return readable(part.subject.path);
   if (part.name === "*") return `*${parent}`;
-  return /^\d+$/.test(part.name) ? `${parent}[${part.name}]` : `${parent}${pointer ? "->" : "."}${part.name}`;
+  return /^\d+$/.test(part.name) ? `${parent}[${part.name}]` : `${parent}${pointer ? "->" : "."}${readable(part.name)}`;
 }
 
 /** All lines of a list. `folds` holds what the user opened or closed. */
@@ -67,12 +72,12 @@ export function rowsOf(variables: readonly VariableView[], folds: Readonly<Recor
     value: VariableView["value"],
     given: Partial<Row> = {},
   ) => {
-    const { parts } = value;
+    const { parts, form, missing } = value;
     const few = row.depth === 0 && parts.length <= openParts;
     const fold = parts.length === 0 ? "none" : (folds[row.label] ?? few) ? "open" : "closed";
-    rows.push({ ...row, ...describe(value.text), ...given, missing: value.missing, fold });
+    rows.push({ ...row, ...describe(readable(value.text)), form, ...given, missing, fold });
     if (fold !== "open") return;
-    const pointer = value.text.startsWith("0x");
+    const pointer = form === "pointer";
     for (const part of parts) {
       const label = partLabel(row.label, pointer, part);
       const { subject } = part;
@@ -83,11 +88,14 @@ export function rowsOf(variables: readonly VariableView[], folds: Readonly<Recor
   const symbols = variables.every(({ subject }) => subject?.kind !== "local");
   const ordered = symbols ? variables.toSorted((a, b) => Number(a.parameter) - Number(b.parameter)) : variables;
   for (const variable of ordered) {
-    const { name: label, ty, doubt, hidden, subject, place, value } = variable;
-    add({ label, ty, doubt, hidden, subject, place, depth: 0 }, value, symbols ? {} : slot(variable));
+    const { name, ty, doubt, hidden, subject, place, value } = variable;
+    add({ label: readable(name), ty: readable(ty), doubt, hidden, subject, place, depth: 0 }, value, symbols ? {} : slot(variable));
   }
   return rows;
 }
+
+/** Whether a value can be another one than the program has. Constants are certain. */
+export const uncertain = ({ doubt }: Pick<Row, "doubt">): boolean => doubt === "reused" || doubt === "unset";
 
 /** A line of the list by its label, also if it is folded away. */
 export function findRow(variables: readonly VariableView[], label: string): Row | null {
@@ -110,11 +118,20 @@ export function choose(rows: readonly Row[], label: string | null, address: numb
 /** How bytes are written as a value. */
 export type Format = "pointer" | "signed" | "unsigned" | "bytes";
 
-export function formatOf(head: string, ty: string | null, length: number): Format {
+export function formatOf(form: FormView, length: number): Format {
   if (length > 8) return "bytes";
-  if (/^0x/.test(head)) return "pointer";
-  if (!/^-?\d+$/.test(head)) return "bytes";
-  return head.startsWith("-") || /^(int|long|short|signed|ssize_t|i\d|isize)/.test(ty ?? "") ? "signed" : "unsigned";
+  switch (form) {
+    case "pointer":
+      return "pointer";
+    case "signed":
+    case "signedLetter":
+      return "signed";
+    case "unsigned":
+    case "letter":
+      return "unsigned";
+    default:
+      return "bytes";
+  }
 }
 
 export function decode(bytes: readonly number[], format: Format): string {

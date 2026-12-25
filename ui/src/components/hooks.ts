@@ -63,6 +63,7 @@ export type Source =
   | { kind: "none" }
   | { kind: "waiting" }
   | { kind: "missing"; path: string }
+  | { kind: "failed"; error: RequestError }
   | { kind: "text"; view: SourceView; number: number };
 
 export function useSource(file: number | null): Source {
@@ -71,7 +72,12 @@ export function useSource(file: number | null): Source {
   const key = known?.available ? String(file) : null;
   const answer = useAnswer(key, (reader, signal) => reader.source(file ?? 0, signal));
   if (file === null || !known) return { kind: "none" };
-  if (!known.available || (answer?.key === key && answer.error)) return { kind: "missing", path: known.path };
+  if (!known.available) return { kind: "missing", path: known.path };
+  if (answer?.key === key && answer.error) {
+    // The file can disappear while the server runs.
+    if (answer.error.code === "no_source") return { kind: "missing", path: known.path };
+    return { kind: "failed", error: answer.error };
+  }
   if (!answer?.value || answer.key !== key) return { kind: "waiting" };
   return { kind: "text", view: answer.value, number: file };
 }
@@ -106,7 +112,7 @@ export function useWindowWidth(): number {
   return width;
 }
 
-/** The code of the chosen function, all of it from the same tick. */
+/** The code of a function, all of it from the same tick. */
 export interface Shown {
   moment: Moment;
   view: InternalsView;
@@ -114,9 +120,16 @@ export interface Shown {
   distances: ReadonlyMap<string, number>;
 }
 
-export function useInternals(moment: Moment | null): Shown | null {
+/** The code of the chosen function. The one before stays until the new one is there. */
+export function useInternals(moment: Moment | null): {
+  shown: Shown | null;
+  /** Whether `shown` belongs to an earlier moment */
+  late: boolean;
+  error: RequestError | null;
+} {
   const { overview } = useDebugger().get();
-  const key = moment && `${String(moment.state.tick)}/${String(moment.frame)}`;
+  // Nothing runs any more after the program returned.
+  const key = moment?.state.frames[moment.frame] ? `${String(moment.state.tick)}/${String(moment.frame)}` : null;
   const code = useAnswer(key, async (reader, signal) => {
     if (!moment) return null;
     const view = await reader.internals(moment.state.tick, moment.frame, signal);
@@ -125,6 +138,8 @@ export function useInternals(moment: Moment | null): Shown | null {
   const distances = useAnswer(key, (reader, signal) =>
     moment ? readDistances(reader, moment.state, moment.frame, overview.end, signal) : Promise.resolve(null),
   );
-  if (!code?.value) return null;
-  return { ...code.value, distances: (distances?.key === code.key ? distances.value : null) ?? new Map() };
+  const near = (distances?.key === code?.key ? distances?.value : null) ?? new Map<string, number>();
+  const shown = code?.value ? { ...code.value, distances: near } : null;
+  const error = [code, distances].find((answer) => answer?.key === key && answer.error)?.error ?? null;
+  return { shown, late: key !== null && code?.key !== key, error };
 }

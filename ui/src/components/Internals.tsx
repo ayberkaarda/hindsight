@@ -1,10 +1,10 @@
 import type { SlotView } from "../bindings/SlotView.ts";
-import { hex } from "../format.ts";
-import { plural, useText } from "../i18n/index.ts";
+import { hex, readable } from "../format.ts";
+import { useText } from "../i18n/index.ts";
 import { Bytecode, MachineCode } from "./Bytecode.tsx";
 import { useDebuggerState } from "./context.ts";
-import { useInternals, type Source } from "./hooks.ts";
-import { functionName } from "./names.ts";
+import { useInternals, useLag, type Source } from "./hooks.ts";
+import { failure, functionName } from "./names.ts";
 import { Segments } from "./Segments.tsx";
 
 const registers = ["rbx", "rbp", "r11", "r12", "r13", "r14", "r15"] as const;
@@ -20,32 +20,42 @@ function slotText({ text }: SlotView): string {
 /** The machine below the program: snapshots, bytecode, machine code and slots. */
 export function Internals({ source, stale }: { source: Source; stale: boolean }) {
   const text = useText();
-  const { t } = text;
-  const moment = useDebuggerState((state) => state.moment);
+  const { t, number } = text;
+  const latest = useDebuggerState((state) => state.moment);
   const crash = useDebuggerState(({ overview }) => (overview.outcome?.kind === "trapped" ? overview.end : null));
-  const shown = useInternals(moment);
+  const { shown, late, error } = useInternals(latest);
+  const behind = useLag(late);
+  // The line and the code below it have to belong to the same tick.
+  const moment = shown?.moment ?? null;
   const frame = moment?.state.frames[moment.frame];
+  const ended = latest?.state.frames.length === 0;
   const line = frame?.line ?? null;
-  const code = source.kind === "text" && line !== null ? source.view.text.split("\n", line)[line - 1]?.trim() : null;
+  const code = source.kind === "text" && source.number === frame?.file && line !== null ? source.view.text.split("\n", line)[line - 1]?.trim() : null;
   const same = shown?.view.code.filter((entry) => entry.line === line && entry.file === frame?.file) ?? [];
   const machine = same.reduce((sum, entry) => sum + entry.machine.length, 0);
   return (
     <>
       <Segments />
-      {line !== null && (
+      {!ended && line !== null && (
         <p className={`flex flex-none flex-wrap items-baseline gap-x-4 px-(--side) py-1.5 font-mono text-small ${moment?.state.tick === crash ? "bg-bad-ground" : "bg-now-ground"}`}>
           {t("stack.line", { line: String(line) })}
-          <b className="wrap-anywhere">{code}</b>
+          <b className="wrap-anywhere">{code && readable(code)}</b>
           {same.length > 0 && (
             <span className="ml-auto font-sans">
-              {t(plural(same.length, "title.bytecodeOne", "title.bytecode"), { count: same.length })}
-              {machine > 0 && `, ${t(plural(machine, "title.machineOne", "title.machine"), { count: machine })}`}
+              {t("title.bytecode", { count: same.length })}
+              {machine > 0 && `, ${t("title.machine", { count: machine })}`}
             </span>
           )}
         </p>
       )}
-      <div className={`panes ${stale ? "stale" : ""}`}>
-        {shown && frame && (
+      <div className={`panes ${stale || behind ? "stale" : ""}`}>
+        {(ended || error) && <p className="flex-1 px-5 py-2.5 text-small">{error ? failure(text, error) : t("code.none")}</p>}
+        {behind && moment && !ended && (
+          <p role="status" className="note-stale">
+            {t("stale.tick", { tick: number(moment.state.tick) })}
+          </p>
+        )}
+        {shown && frame && !ended && (
           <>
             <div className="pane flex h-full flex-[1_1_482px] narrow:h-[420px] narrow:flex-[1_1_100%]">
               <Bytecode shown={shown} title={t("code.title", { function: functionName(text, frame) })} />

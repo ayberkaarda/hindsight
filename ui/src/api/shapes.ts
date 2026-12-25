@@ -96,6 +96,7 @@ const subject = z.discriminatedUnion("kind", [
 const value: z.ZodType<ValueView> = z.lazy(() =>
   z.object({
     text,
+    form: z.enum(["signed", "unsigned", "float", "bool", "char", "letter", "signedLetter", "pointer", "other"]),
     missing: z
       .enum(["optimisedOut", "notDeclared", "notStored", "operandStack", "outsideMemory", "unsupported"])
       .nullable(),

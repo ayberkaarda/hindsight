@@ -1,6 +1,7 @@
 import { useState, type ReactNode, type RefObject } from "react";
 import { fileName, parseTick } from "../format.ts";
 import { useText, type MessageKey } from "../i18n/index.ts";
+import { usable } from "./buttons.ts";
 import { useDebugger, useDebuggerState } from "./context.ts";
 import { Icon } from "./icons.tsx";
 
@@ -85,12 +86,13 @@ export function Toolbar({ goto }: { goto: RefObject<HTMLInputElement | null> }) 
   const debug = useDebugger();
   const { name, symbols, end } = useDebuggerState((state) => state.overview);
   const atStart = useDebuggerState((state) => state.position === 0);
+  const ended = useDebuggerState(() => debug.ended());
   const atEnd = useDebuggerState((state) => state.position === end);
   const internals = useDebuggerState((state) => state.view === "internals");
   const memory = useDebuggerState((state) => state.memory !== null && state.view === "debug");
 
   const tool = (off: boolean, { text, title = text, keys, run, className = "", children, after }: Tool) => (
-    <button type="button" className={`button ${className}`} disabled={off} title={`${t(title)} (${keys})`} onClick={run}>
+    <button type="button" className={`button ${className}`} title={`${t(title)} (${keys})`} {...usable(!off, run)}>
       {children}
       <span>{t(text)}</span>
       {after}
@@ -101,11 +103,10 @@ export function Toolbar({ goto }: { goto: RefObject<HTMLInputElement | null> }) 
     <button
       type="button"
       className="button"
-      disabled={off}
       title={`${t(label)} (${keys})`}
-      onClick={() => {
+      {...usable(!off, () => {
         debug.moveBy(by);
-      }}
+      })}
     >
       <span>{shown}</span>
       <span className="sr-only">{t(label)}</span>
@@ -134,7 +135,7 @@ export function Toolbar({ goto }: { goto: RefObject<HTMLInputElement | null> }) 
       <div role="toolbar" aria-label={t("tool.time")} className="ml-auto flex flex-wrap gap-x-3 gap-y-1.5 narrow:ml-0">
         <div className="flex gap-1">
           {tool(atStart, { text: "tool.runBack", keys: "⇧F5", run: step("runBack"), children: <Icon shape="runBack" /> })}
-          {tool(atStart, {
+          {tool(atStart || ended, {
             text: "tool.outBack",
             title: "tool.outBackTitle",
             keys: "Ctrl+⇧F11",

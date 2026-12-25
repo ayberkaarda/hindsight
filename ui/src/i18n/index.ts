@@ -28,10 +28,18 @@ export function storeLanguage(language: Language): void {
 
 export const isMessageKey = (key: string): key is MessageKey => Object.hasOwn(en, key);
 
+const rightToLeft = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+
+/** Keeps letters that run from right to left from moving the words around them. */
+const isolated = (value: string): string => (rightToLeft.test(value) ? `\u2068${value}\u2069` : value);
+
 /** Texts and numbers in one language. */
 export interface Text {
   language: Language;
-  /** Looks up a text and replaces each `{name}` with its value. Numbers get separators. */
+  /**
+   * Looks up a text and replaces each `{name}` with its value. Numbers get
+   * separators. `{name:tick|ticks}` gives the first word for 1 and else the second.
+   */
   t: (key: MessageKey, values?: Values) => string;
   number: (value: number, options?: Intl.NumberFormatOptions) => string;
 }
@@ -41,16 +49,17 @@ export function textIn(language: Language): Text {
   const number: Text["number"] = (value, options) =>
     options ? new Intl.NumberFormat(language, options).format(value) : plain.format(value);
   const t: Text["t"] = (key, values = {}) =>
-    messages[language][key].replace(/\{(\w+)\}/g, (whole, name: string) => {
-      const value = values[name];
-      if (value === undefined) return whole;
-      return typeof value === "number" ? number(value) : value;
-    });
+    messages[language][key].replace(
+      /\{(\w+)(?::([^|}]*)\|([^}]*))?\}/g,
+      (whole, name: string, one: string | undefined, many: string | undefined) => {
+        const value = values[name];
+        if (value === undefined) return whole;
+        if (one !== undefined && many !== undefined) return String(value) === "1" ? one : many;
+        return typeof value === "number" ? number(value) : isolated(value);
+      },
+    );
   return { language, t, number };
 }
-
-/** Turkish has one form after a number, English needs a second one for 1. */
-export const plural = (count: number, one: MessageKey, many: MessageKey): MessageKey => (count === 1 ? one : many);
 
 export const TextContext = createContext<Text>(textIn("en"));
 export const useText = (): Text => useContext(TextContext);

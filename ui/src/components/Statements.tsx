@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { RequestError } from "../api/client.ts";
 import { useText } from "../i18n/index.ts";
+import { failure } from "./names.ts";
 import { PageHeader } from "./PageHeader.tsx";
 
 const record = "hindsight record --output wordcount.hsr --dir texts wordcount.wasm vol1.txt";
@@ -43,10 +44,12 @@ export function Empty() {
 }
 
 /** The file cannot be shown at all. */
-export function Failure({ error: { code, messageKey, details } }: { error: RequestError }) {
-  const { t } = useText();
+export function Failure({ error }: { error: RequestError }) {
+  const { code, details } = error;
+  const text = useText();
+  const { t } = text;
   if (code !== "format_version" && code !== "engine_version") {
-    return <Statement tag={t("failure.tag")} title={t("failure.title")} body={t(messageKey, details)} />;
+    return <Statement tag={t("failure.tag")} title={t("failure.title")} body={failure(text, error)} />;
   }
   const { found = "?", supported = "?" } = details;
   const title = Number(found) > Number(supported) ? "failure.newer" : "failure.older";

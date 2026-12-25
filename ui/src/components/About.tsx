@@ -1,22 +1,23 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { Overview } from "../bindings/Overview.ts";
 import type { StateView } from "../bindings/StateView.ts";
-import { fileName, hex } from "../format.ts";
-import { plural, useText, type Text } from "../i18n/index.ts";
+import { fileName, hex, readable } from "../format.ts";
+import { useText, type Text } from "../i18n/index.ts";
+import { useLeaving } from "./buttons.ts";
 import { useDebugger, useDebuggerState } from "./context.ts";
 import { byteCount, placeName, reason } from "./names.ts";
 import { PageHeader } from "./PageHeader.tsx";
 import { FileBanner } from "./Screen.tsx";
 import { Timeline } from "./Timeline.tsx";
+import { NoteBanner } from "./TitleBar.tsx";
 
 function ending(text: Text, overview: Overview, last: StateView | null): { title: string; body: string } {
   const { t, number } = text;
   const { outcome, damage, segments } = overview;
   if (damage) {
-    const count = segments.length;
     return {
-      title: t(plural(count, "about.damagedOne", "about.damaged"), { count }),
-      body: t("about.damagedBody", { offset: number(damage.offset), reason: damage.reason }),
+      title: t("about.damaged", { count: segments.length }),
+      body: t("about.damagedBody", { offset: number(damage.offset), reason: readable(damage.reason) }),
     };
   }
   switch (outcome?.kind) {
@@ -43,9 +44,39 @@ function ending(text: Text, overview: Overview, last: StateView | null): { title
   }
 }
 
-/** A few names in full, or the first and the last one. */
-function several(names: readonly string[]): string {
-  return names.length > 4 ? `${names[0] ?? ""} … ${names.at(-1) ?? ""}` : names.join(" ");
+const mostNames = 4;
+
+/** Names from the recording. Of a long list the first ones, and a button that shows how many are missing. */
+function Names({ all }: { all: readonly string[] }) {
+  const { t } = useText();
+  const [open, setOpen] = useState(false);
+  // One more name takes no more room than the button.
+  const short = !open && all.length > mostNames + 1;
+  const shown = short ? all.slice(0, mostNames) : all;
+  return (
+    <>
+      {shown.map((name, index) => (
+        <span key={index} className="font-mono">
+          {index > 0 && " "}
+          {readable(name)}
+        </span>
+      ))}
+      {short && (
+        <>
+          {" "}
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              setOpen(true);
+            }}
+          >
+            {t("about.more", { count: all.length - mostNames })}
+          </button>
+        </>
+      )}
+    </>
+  );
 }
 
 function Fact({ name, children }: { name: string; children: ReactNode }) {
@@ -109,13 +140,14 @@ function PrivateData() {
   const { t } = useText();
   const overview = useDebuggerState((state) => state.overview);
   const profile = useDebuggerState((state) => state.profile);
+  const failed = useDebuggerState((state) => state.profileFailed);
   const opened = profile && [...new Set(profile.opened.map(({ path }) => path))];
   const names = (all: readonly string[], more: string | null, none: string) =>
     all.length === 0 ? (
       none
     ) : (
       <>
-        <span className="font-mono">{several(all)}</span>
+        <Names all={all} />
         {more && `, ${more}`}
       </>
     );
@@ -125,13 +157,11 @@ function PrivateData() {
       <p className="pt-1 pb-2.5 text-small">{t("about.privateBody")}</p>
       <dl className="facts">
         <Fact name={t("about.files")}>
-          {opened ? names(opened, t("about.filesValue"), t("about.none")) : t("about.filesWait")}
+          {opened ? names(opened, t("about.filesValue"), t("about.none")) : t(failed ? "about.filesFailed" : "about.filesWait")}
         </Fact>
         <Fact name={t("about.folders")}>{names(overview.directories, null, t("about.none"))}</Fact>
         <Fact name={t("about.command")}>
-          <span className="font-mono">
-            {overview.name.replace(/\.wasm$/, "")} {several(overview.arguments)}
-          </span>
+          <Names all={[overview.name.replace(/\.wasm$/, ""), ...overview.arguments]} />
         </Fact>
         <Fact name={t("about.environment")}>
           {names(overview.environment, t("about.environmentValue"), t("about.environmentNone"))}
@@ -151,6 +181,7 @@ export function About() {
   const moment = useDebuggerState((state) => state.ending);
   const ready = moment !== null || overview.damage !== null;
   const { title, body } = ending(text, overview, moment);
+  const leaving = useLeaving<HTMLElement>();
   const go = (tick: number) => () => {
     debug.show("debug");
     debug.move(tick);
@@ -159,13 +190,14 @@ export function About() {
   return (
     <>
       <PageHeader />
-      <main className="pb-10">
+      <main ref={leaving} className="pb-10">
         <FileBanner />
+        <NoteBanner />
         <div className="min-h-[166px] pt-9 narrow:pt-6 px-(--side) pl-[150px] narrow:pl-(--side)">
           <p className="font-mono text-small text-quiet">{t("about.opened", { name: fileName(overview.name) })}</p>
           {ready && (
             <>
-              <h1 className="mt-1.5 max-w-[900px] text-page font-bold wrap-anywhere">{title}</h1>
+              <h1 tabIndex={-1} className="mt-1.5 max-w-[900px] text-page font-bold wrap-anywhere">{title}</h1>
               <p className="mt-2 max-w-[720px] text-lead wrap-anywhere">{body}</p>
             </>
           )}

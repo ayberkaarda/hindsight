@@ -1,13 +1,13 @@
 import type { SegmentView } from "../bindings/SegmentView.ts";
 
-/** Steps of the slider that covers the timeline, more than it has pixels. */
-export const sliderSteps = 2000;
+/** Steps of the slider that covers the timeline: more than it has pixels, but each at least one tick. */
+export const sliderSteps = (end: number): number => Math.min(2000, end);
 
 export const sliderToTick = (step: number, end: number): number =>
-  step >= sliderSteps ? end : Math.round((step / sliderSteps) * end);
+  step >= sliderSteps(end) ? end : Math.round((step / sliderSteps(end)) * end);
 
 export const tickToSlider = (tick: number, end: number): number =>
-  end === 0 ? 0 : Math.round((tick / end) * sliderSteps);
+  end === 0 ? 0 : Math.round((tick / end) * sliderSteps(end));
 
 /** The segment that holds a tick. The last tick belongs to the last segment. */
 export function segmentAt(segments: readonly SegmentView[], tick: number): number {

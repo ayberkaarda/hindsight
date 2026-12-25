@@ -1,10 +1,13 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { RequestError } from "../api/client.ts";
 import { memoryBytes, type MemoryRange } from "../debugger/debugger.ts";
 import { hex, hexByte, hexBytes, isPrintable, letters, littleEndian, parseAddress, parseBytes } from "../format.ts";
 import { useText } from "../i18n/index.ts";
 import { useDebugger, useDebuggerState } from "./context.ts";
-import { useAnswer, useWindowWidth } from "./hooks.ts";
+import { useLeaving } from "./buttons.ts";
+import { useAnswer, useLag, useWindowWidth } from "./hooks.ts";
 import { AskIcon } from "./icons.tsx";
+import { failure } from "./names.ts";
 import { KeyHint } from "./Toolbar.tsx";
 
 function AddressField({ range, size }: { range: MemoryRange; size: number }) {
@@ -20,7 +23,7 @@ function AddressField({ range, size }: { range: MemoryRange; size: number }) {
         const address = parseAddress(typed ?? hex(range.start), size);
         setWrong(address === null);
         if (address === null) return;
-        debug.goToMemory(address);
+        debug.goToMemory(address, size);
         setTyped(null);
       }}
     >
@@ -35,6 +38,12 @@ function AddressField({ range, size }: { range: MemoryRange; size: number }) {
           aria-describedby={wrong ? "address-error" : undefined}
           onChange={(event) => {
             setTyped(event.target.value);
+            setWrong(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || typed === null) return;
+            event.preventDefault();
+            setTyped(null);
             setWrong(false);
           }}
         />
@@ -62,13 +71,15 @@ function AddressField({ range, size }: { range: MemoryRange; size: number }) {
   );
 }
 
-function Bytes({ range, bytes }: { range: MemoryRange; bytes: readonly number[] }) {
+/** `top` and `bytes` are what is there, `range` is what the user wants and can be ahead of it. */
+function Bytes({ range, top, bytes, size }: { range: MemoryRange; top: number; bytes: readonly number[]; size: number }) {
   const { t } = useText();
   const debug = useDebugger();
   const access = useDebuggerState((state) => state.moment?.state.access ?? null);
   const perRow = useWindowWidth() < 560 ? 8 : 16;
   const grid = useRef<HTMLDivElement>(null);
-  const { top, start, length } = range;
+  const moved = useRef(false);
+  const { start, length } = range;
   const visible = start >= top && start < top + bytes.length;
   const focusable = visible ? start : top;
 
@@ -76,13 +87,20 @@ function Bytes({ range, bytes }: { range: MemoryRange; bytes: readonly number[] 
     const by = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -perRow, ArrowDown: perRow }[event.key];
     if (by === undefined || event.altKey) return;
     event.preventDefault();
-    const next = focusable + by;
-    if (next < 0 || next + length > debug.get().overview.memory) return;
-    const outside = next < top ? -perRow : next >= top + bytes.length ? perRow : 0;
-    debug.changeMemory({ start: next, top: top + outside });
-    // The button exists after the next picture if the rows moved.
-    requestAnimationFrame(() => grid.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus());
+    // A key that is held down is faster than the server, so count from where the user wants to be.
+    const wanted = debug.get().memory ?? range;
+    const last = wanted.top + memoryBytes;
+    const next = (wanted.start >= wanted.top && wanted.start < last ? wanted.start : wanted.top) + by;
+    if (next < 0 || next + length > size) return;
+    const outside = next < wanted.top ? -perRow : next >= last ? perRow : 0;
+    moved.current = true;
+    debug.changeMemory({ start: next, top: wanted.top + outside });
   };
+  useEffect(() => {
+    if (!moved.current || !visible) return;
+    moved.current = false;
+    grid.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+  }, [visible, start, top]);
 
   return (
     <div ref={grid} role="group" aria-label={t("memory.bytes")} className="scroll mt-1.5 font-mono text-small" onKeyDown={move}>
@@ -123,8 +141,14 @@ function Bytes({ range, bytes }: { range: MemoryRange; bytes: readonly number[] 
   );
 }
 
-function Chosen({ range: { start, length }, bytes, size }: { range: MemoryRange; bytes: readonly number[] | null; size: number }) {
-  const { t, number } = useText();
+function Chosen({ range: { start, length }, bytes, error, size }: {
+  range: MemoryRange;
+  bytes: readonly number[] | null;
+  error: RequestError | null;
+  size: number;
+}) {
+  const text = useText();
+  const { t, number } = text;
   const debug = useDebugger();
   const value = bytes && Number(littleEndian(bytes));
   return (
@@ -147,6 +171,7 @@ function Chosen({ range: { start, length }, bytes, size }: { range: MemoryRange;
           </label>
         ))}
       </fieldset>
+      {!bytes && error && <p className="mt-1.5 text-small text-quiet">{failure(text, error)}</p>}
       {bytes && value !== null && (
         <dl className="mt-1.5 grid grid-cols-[92px_minmax(0,1fr)] gap-x-2 text-small leading-[19px] [&>dd]:font-mono [&>dt]:text-quiet">
           <dt>{t("memory.raw")}</dt>
@@ -179,28 +204,56 @@ function Chosen({ range: { start, length }, bytes, size }: { range: MemoryRange;
 }
 
 export function MemoryPanel({ range }: { range: MemoryRange }) {
-  const { t } = useText();
+  const text = useText();
+  const { t, number } = text;
+  const leaving = useLeaving<HTMLElement>();
+  const position = useDebuggerState((state) => state.position);
   const tick = useDebuggerState((state) => state.moment?.state.tick ?? null);
   const largest = useDebuggerState((state) => state.overview.memory);
   const { top, start, length } = range;
   const key = tick === null ? null : `${String(tick)}/${String(top)}`;
-  const rows = useAnswer(key, (reader, signal) => reader.memory(tick ?? 0, top, memoryBytes, signal));
-  const chosenKey = tick === null ? null : `${String(tick)}/${String(start)}/${String(length)}`;
-  const chosen = useAnswer(chosenKey, (reader, signal) => reader.memory(tick ?? 0, start, length, signal));
+  const rows = useAnswer(key, async (reader, signal) => ({
+    tick,
+    ...(await reader.memory(tick ?? 0, top, memoryBytes, signal)),
+  }));
   const view = rows?.value;
+  const bytes = view ? parseBytes(view.bytes) : [];
+  // Bytes outside of the rows need a request of their own.
+  const inside = start >= top && start + length <= top + memoryBytes;
+  const chosenKey = tick === null || inside ? null : `${String(tick)}/${String(start)}/${String(length)}`;
+  const chosen = useAnswer(chosenKey, (reader, signal) => reader.memory(tick ?? 0, start, length, signal));
+  const at = view ? start - view.start : -1;
+  const chosenBytes = at >= 0 && at + length <= bytes.length ? bytes.slice(at, at + length) : null;
+  const other = chosen?.key === chosenKey ? chosen : null;
+  const behind = useLag(rows?.key !== key || tick !== position);
   // The memory can be smaller at an earlier tick.
   const size = view?.size ?? largest;
   return (
-    <section aria-label={t("memory.title")} className="flex flex-none flex-wrap border-t border-rule">
+    <section
+      ref={leaving}
+      aria-label={t("memory.title")}
+      aria-busy={behind}
+      className={`relative flex flex-none flex-wrap border-t border-rule ${behind ? "stale" : ""}`}
+    >
       <div className="min-w-0 flex-[1_1_560px] px-(--side) pt-2 pb-2.5">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           <h2>{t("memory.title")}</h2>
           <AddressField range={range} size={size} />
         </div>
-        {view && <Bytes range={{ ...range, top: view.start }} bytes={parseBytes(view.bytes)} />}
-        {rows?.error && <p className="mt-2 text-small">{t(rows.error.messageKey, rows.error.details)}</p>}
+        {view && <Bytes range={range} top={view.start} bytes={bytes} size={size} />}
+        {rows?.error && <p className="mt-2 text-small">{failure(text, rows.error)}</p>}
       </div>
-      <Chosen range={range} size={size} bytes={chosen?.value ? parseBytes(chosen.value.bytes) : null} />
+      <Chosen
+        range={range}
+        size={size}
+        bytes={chosenBytes ?? (other?.value ? parseBytes(other.value.bytes) : null)}
+        error={other?.error ?? null}
+      />
+      {behind && tick === position && (
+        <p role="status" className="note-stale">
+          {view && view.tick !== position ? t("stale.tick", { tick: number(view.tick ?? 0) }) : t("memory.loading")}
+        </p>
+      )}
     </section>
   );
 }

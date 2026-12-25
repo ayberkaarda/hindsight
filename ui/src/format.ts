@@ -34,5 +34,11 @@ export function parseAddress(text: string, size: number): number | null {
   return address < size ? address : null;
 }
 
+/**
+ * A name or value of the program as the page may show it. Marks that turn the
+ * direction of the text around could make one name look like another.
+ */
+export const readable = (text: string): string => text.replace(/[\p{Bidi_Control}\p{Cc}]/gu, "\ufffd");
+
 /** The last part of a path. */
-export const fileName = (path: string): string => path.split(/[/\\]/).at(-1) ?? path;
+export const fileName = (path: string): string => readable(path.split(/[/\\]/).at(-1) ?? path);

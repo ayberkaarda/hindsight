@@ -28,6 +28,21 @@ describe("translations", () => {
     expect(initialLanguage(null, ["de"])).toBe("en");
   });
 
+  it("choose the word that fits the number", () => {
+    const { t } = textIn("en");
+    expect(t("about.ticks", { ticks: 1 })).toBe("1 tick");
+    expect(t("about.ticks", { ticks: 1692 })).toBe("1,692 ticks");
+    expect(t("say.bytes", { count: 1 })).toBe("1 byte");
+    expect(t("error.outsideMemory", { size: "1" })).toContain("has 1 byte at");
+    expect(textIn("tr").t("about.ticks", { ticks: 1 })).toBe("1 adım");
+  });
+
+  it("keep names that run from right to left together", () => {
+    const { t } = textIn("en");
+    expect(t("about.opened", { name: "\u05d0" })).toBe("\u2068\u05d0\u2069, opened read only");
+    expect(t("about.opened", { name: "a" })).toBe("a, opened read only");
+  });
+
   it("write numbers the way the language does", () => {
     expect(textIn("en").t("title.moving", { tick: 1234567 })).toBe("Moving to tick 1,234,567");
     expect(textIn("tr").t("title.moving", { tick: 1234567 })).toContain("1.234.567");

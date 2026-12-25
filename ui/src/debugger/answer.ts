@@ -5,7 +5,7 @@ import type { PlaceView } from "../bindings/PlaceView.ts";
 import type { StateView } from "../bindings/StateView.ts";
 import { readBytes, readRow } from "./facts.ts";
 import type { Answer, AnswerPlace } from "./trail.ts";
-import { compare, decode } from "./values.ts";
+import { compare, decode, uncertain } from "./values.ts";
 
 /** Most bytes that are compared as one value */
 const mostBytes = 8;
@@ -42,7 +42,8 @@ export async function readChange(
       return bytes && decode(bytes, format);
     }
     const row = frame && (await readRow(reader, state, label, frame, signal));
-    return row && !row.missing ? row.head : null;
+    // The write itself makes the value certain.
+    return row && !row.missing && (state === after || !uncertain(row)) ? row.head : null;
   };
   const texts = [await value(write), await value(after)] as const;
   const start = written && Math.max(0, align(written.start) - pointer);

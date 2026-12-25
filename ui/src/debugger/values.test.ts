@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
+import type { FormView } from "../bindings/FormView.ts";
 import type { ValueView } from "../bindings/ValueView.ts";
 import type { VariableView } from "../bindings/VariableView.ts";
 import { choose, compare, decode, findRow, formatOf, rowsOf } from "./values.ts";
 
-const value = (text: string, parts: ValueView["parts"] = []): ValueView => ({ text, missing: null, parts });
+const value = (text: string, parts: ValueView["parts"] = [], form: FormView = "signed"): ValueView => ({
+  text,
+  form,
+  missing: null,
+  parts,
+});
 const variable = (name: string, view: ValueView, more: Partial<VariableView> = {}): VariableView => ({
   name,
   ty: "int",
@@ -17,8 +23,8 @@ const variable = (name: string, view: ValueView, more: Partial<VariableView> = {
 });
 const node = value('0x89310 -> {word: "bot", next: 0x0}', [
   { name: "word", subject: { kind: "variable", frame: 0, path: "n->word" }, value: value('"bot"') },
-  { name: "next", subject: null, value: value("0x0") },
-]);
+  { name: "next", subject: null, value: value("0x0", [], "pointer") },
+], "pointer");
 
 describe("the list of variables", () => {
   it("has the parts of a pointer below it, and parameters at the end", () => {
@@ -57,6 +63,11 @@ describe("the list of variables", () => {
     ]);
   });
 
+  it("shows marks that turn the text around", () => {
+    const [row] = rowsOf([variable("a\u202eb", value('"\u2066"'), { ty: "x\u200f" })]);
+    expect(row).toMatchObject({ label: "a\ufffdb", head: '"\ufffd"', ty: "x\ufffd" });
+  });
+
   it("begins with the pointer that a trap used", () => {
     const rows = rowsOf([variable("i", value("1")), variable("n", value("0x63746f62 -> <outside of the memory>"))]);
     expect(choose(rows, null, 0x63746f62)?.label).toBe("n");
@@ -66,12 +77,20 @@ describe("the list of variables", () => {
 });
 
 describe("bytes as a value", () => {
-  it("uses the form of the known value", () => {
-    expect(formatOf("0x00000000", "Node *", 4)).toBe("pointer");
-    expect(formatOf("7", "uint32_t", 4)).toBe("unsigned");
-    expect(formatOf("7", "int", 4)).toBe("signed");
-    expect(formatOf("7", null, 16)).toBe("bytes");
-    expect(formatOf('"bot"', "char[4]", 4)).toBe("bytes");
+  it("has the form that the server names", () => {
+    expect(formatOf("pointer", 4)).toBe("pointer");
+    expect(formatOf("unsigned", 4)).toBe("unsigned");
+    expect(formatOf("letter", 1)).toBe("unsigned");
+    expect(formatOf("signed", 4)).toBe("signed");
+    expect(formatOf("signedLetter", 1)).toBe("signed");
+    expect(formatOf("float", 4)).toBe("bytes");
+    expect(formatOf("signed", 16)).toBe("bytes");
+  });
+
+  it("knows the form of a part, whatever its type is called", () => {
+    const part = { name: "small", subject: null, value: value("7", [], "signed") };
+    const rows = rowsOf([variable("s", value("{small: 7}", [part], "other"), { ty: "struct s" })]);
+    expect(rows.map(({ form }) => form)).toEqual(["other", "signed"]);
   });
 
   it("is little-endian", () => {

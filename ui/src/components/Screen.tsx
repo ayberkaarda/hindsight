@@ -1,9 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { commandOf, type Command, type Focus } from "../debugger/keys.ts";
 import { fileName } from "../format.ts";
-import { plural, useText } from "../i18n/index.ts";
+import { useText } from "../i18n/index.ts";
 import { About } from "./About.tsx";
 import { Answer } from "./Answer.tsx";
+import { useLeaving } from "./buttons.ts";
 import { useDebugger, useDebuggerState } from "./context.ts";
 import { Footer } from "./Footer.tsx";
 import { useLag, useSource } from "./hooks.ts";
@@ -52,14 +53,13 @@ function useKeys(run: (command: Command, focus: Focus) => void): void {
 export function FileBanner() {
   const { t, number } = useText();
   const { damage, symbols, segments } = useDebuggerState((state) => state.overview);
-  const count = segments.length;
   return (
     <>
       {damage && (
         <div className="banner bg-bad-ground">
           <b>{t("damage.title")}</b>
           <span className="flex-[1_1_400px]">
-            {t(plural(count, "damage.bodyOne", "damage.body"), { offset: number(damage.offset), count })}
+            {t("damage.body", { offset: number(damage.offset), count: segments.length })}
           </span>
         </div>
       )}
@@ -70,6 +70,15 @@ export function FileBanner() {
         </div>
       )}
     </>
+  );
+}
+
+function DebugView({ children }: { children: ReactNode }) {
+  const leaving = useLeaving<HTMLDivElement>();
+  return (
+    <div ref={leaving} className="flex h-dvh min-h-[640px] flex-col narrow:h-auto narrow:min-h-dvh">
+      {children}
+    </div>
   );
 }
 
@@ -146,7 +155,7 @@ export function Screen() {
       {view === "about" ? (
         <About />
       ) : (
-        <div className="flex h-dvh min-h-[640px] flex-col narrow:h-auto narrow:min-h-dvh">
+        <DebugView>
           <Toolbar goto={goto} />
           <main className="flex min-h-0 flex-1 flex-col">
             <FileBanner />
@@ -165,10 +174,7 @@ export function Screen() {
                     <Variables />
                   </div>
                   {stale && moment && (
-                    <p
-                      role="status"
-                      className="absolute right-(--side) bottom-2 z-5 narrow:fixed bg-bone px-2.5 py-[5px] text-small font-bold text-dark"
-                    >
+                    <p role="status" className="note-stale">
                       {t("stale.tick", { tick: number(moment.state.tick) })}
                     </p>
                   )}
@@ -178,7 +184,7 @@ export function Screen() {
             )}
           </main>
           <Footer />
-        </div>
+        </DebugView>
       )}
       {keys && <Keys />}
     </>

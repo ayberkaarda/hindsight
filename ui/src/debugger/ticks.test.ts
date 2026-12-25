@@ -6,13 +6,20 @@ const end = 831_209_171;
 describe("the slider", () => {
   it("reaches both ends exactly", () => {
     expect(sliderToTick(0, end)).toBe(0);
-    expect(sliderToTick(sliderSteps, end)).toBe(end);
-    expect(tickToSlider(end, end)).toBe(sliderSteps);
+    expect(sliderToTick(sliderSteps(end), end)).toBe(end);
+    expect(tickToSlider(end, end)).toBe(sliderSteps(end));
     expect(tickToSlider(0, 0)).toBe(0);
   });
 
   it("comes back to the same step", () => {
     for (const step of [1, 777, 1999]) expect(tickToSlider(sliderToTick(step, end), end)).toBe(step);
+  });
+
+  it.each([1, 7, 1692, 2000, 2001, 5000])("moves by at least one tick in a recording of %i ticks", (short) => {
+    for (let tick = 0; tick < short; tick += 1) {
+      expect(sliderToTick(tickToSlider(tick, short) + 1, short)).toBeGreaterThan(tick);
+      expect(sliderToTick(tickToSlider(tick + 1, short) - 1, short)).toBeLessThan(tick + 1);
+    }
   });
 });
 

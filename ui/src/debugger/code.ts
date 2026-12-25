@@ -2,7 +2,7 @@ import type { Reader } from "../api/reader.ts";
 import type { CodeView } from "../bindings/CodeView.ts";
 import type { StateView } from "../bindings/StateView.ts";
 import { frameId, findFrame } from "./frames.ts";
-import type { Row } from "./values.ts";
+import { uncertain, type Row } from "./values.ts";
 
 /** Ticks before and after the current one that are looked at */
 const reach = 24;
@@ -46,11 +46,11 @@ export function machineParts(text: string): { at: string; instruction: string } 
   return { at: at.padStart(3, "0"), instruction: instruction.replace(/0x0{6,}([0-9A-F]+)\b/g, (_, digits: string) => `0x${digits.toLowerCase()}`) };
 }
 
-/** Values of variables that a line of source uses, for the end of that line. */
+/** Certain values of variables that a line of source uses, for the end of that line. */
 export function valuesInLine(line: string, rows: readonly Row[]): { label: string; head: string }[] {
   const words = new Set(line.match(/[A-Za-z_]\w*/g) ?? []);
   return rows
     .filter(({ depth, label, missing, hidden, head }) => depth === 0 && !missing && !hidden && head !== "" && words.has(label))
-    .filter(({ head }) => head.length <= 24)
+    .filter((row) => row.head.length <= 24 && !uncertain(row))
     .slice(0, 3);
 }

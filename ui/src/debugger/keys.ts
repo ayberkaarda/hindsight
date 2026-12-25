@@ -29,6 +29,9 @@ const letters: Readonly<Record<string, Command>> = {
   w: "ask",
   m: "memory",
   i: "internals",
+  // The Turkish keyboard has the letter i twice, with and without a dot.
+  ı: "internals",
+  İ: "internals",
   "?": "keys",
 };
 
@@ -49,5 +52,5 @@ export function commandOf({ key, shiftKey, ctrlKey, altKey, metaKey }: Pressed, 
   }
   if (focus === "field" || ctrlKey) return null;
   if (key === "Home" || key === "End") return focus === "source" ? null : key === "Home" ? "start" : "end";
-  return letters[key.toLowerCase()] ?? null;
+  return letters[key] ?? letters[key.toLowerCase()] ?? null;
 }

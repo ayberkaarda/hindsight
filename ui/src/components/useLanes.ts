@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { RequestError } from "../api/client.ts";
 import type { Reader } from "../api/reader.ts";
 import type { Overview } from "../bindings/Overview.ts";
 import { readFact, type Fact, type Watch } from "../debugger/facts.ts";
@@ -31,7 +32,7 @@ async function read(
 }
 
 /** Loads what the lanes show. The old picture stays until all of the new one is there. */
-export function useLanes(): { shown: Shown | null; late: boolean } {
+export function useLanes(): { shown: Shown | null; late: boolean; error: RequestError | null } {
   const debug = useDebugger();
   const width = useWindowWidth();
   const moment = useDebuggerState((state) => state.moment);
@@ -70,5 +71,6 @@ export function useLanes(): { shown: Shown | null; late: boolean } {
   );
   const next = answer?.key === key ? answer.value : null;
   if (next && next !== shown) setShown(next);
-  return { shown, late: key === null || answer?.key !== key };
+  // After an error the lanes still show an earlier window.
+  return { shown, late: next === null, error: answer?.key === key ? answer.error : null };
 }

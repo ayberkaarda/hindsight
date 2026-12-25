@@ -1,8 +1,9 @@
 import { readChange, type Change } from "../debugger/answer.ts";
 import { hex, hexByte, isPrintable } from "../format.ts";
-import { plural, useText } from "../i18n/index.ts";
+import { useText } from "../i18n/index.ts";
 import { useDebuggerState } from "./context.ts";
 import { useAnswer } from "./hooks.ts";
+import { failure } from "./names.ts";
 import { answerAt } from "./TitleBar.tsx";
 
 function Pieces({ pieces, after }: { pieces: Change["before"]; after: boolean }) {
@@ -20,7 +21,8 @@ function Pieces({ pieces, after }: { pieces: Change["before"]; after: boolean })
 
 /** What a write changed. It is shown as long as the user is at that write. */
 export function Answer() {
-  const { t, number } = useText();
+  const text = useText();
+  const { t, number } = text;
   const moment = useDebuggerState((state) => state.moment);
   const trail = useDebuggerState((state) => state.trail);
   const overview = useDebuggerState((state) => state.overview);
@@ -31,7 +33,8 @@ export function Answer() {
   );
   if (!stop) return null;
   const { replayed, skipped, milliseconds, written } = stop.answer;
-  const change = read?.key === key ? read.value : null;
+  const answer = read?.key === key ? read : null;
+  const change = answer?.value;
   const count = replayed.length + skipped;
   return (
     <section className="px-5 pb-3">
@@ -46,7 +49,9 @@ export function Answer() {
           </p>
         </>
       )}
-      {read?.key === key && !change && <p className="text-small text-quiet">{t("answer.unknown")}</p>}
+      {answer && !change && (
+        <p className="text-small text-quiet">{answer.error ? failure(text, answer.error) : t("answer.unknown")}</p>
+      )}
       {change?.strip && (
         <>
           <p className="mt-2.5 text-[12px] leading-[15px] text-quiet">
@@ -69,7 +74,7 @@ export function Answer() {
         </>
       )}
       <p className="mt-2 text-[12px] leading-[15px] text-quiet">
-        {t(plural(count, "answer.factOne", "answer.fact"), {
+        {t("answer.fact", {
           count,
           skipped,
           replayed: replayed.length,

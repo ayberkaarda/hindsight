@@ -1,13 +1,13 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { valuesInLine } from "../debugger/code.ts";
 import { rowsOf } from "../debugger/values.ts";
-import { fileName } from "../format.ts";
-import { useText } from "../i18n/index.ts";
+import { fileName, readable } from "../format.ts";
+import { useText, type Text } from "../i18n/index.ts";
 import { Bytecode } from "./Bytecode.tsx";
 import { useDebugger, useDebuggerState } from "./context.ts";
 import { openEditor, type Editor } from "./editor.ts";
-import { useInternals, type Source } from "./hooks.ts";
-import { functionName } from "./names.ts";
+import { useInternals, useLag, type Source } from "./hooks.ts";
+import { failure, functionName } from "./names.ts";
 
 /** Answers which line the text cursor is in. */
 type Caret = RefObject<(() => number) | null>;
@@ -53,31 +53,51 @@ function SourceText({ source, caret }: { source: Extract<Source, { kind: "text" 
   return <div ref={host} data-source="" className="min-h-0 flex-1" />;
 }
 
+/** Why there is no source to show. */
+function whyNoSource(text: Text, source: Source, ended: boolean): { title: string; body: string } {
+  const { t } = text;
+  if (ended) return { title: t("source.ended"), body: t("source.endedBody") };
+  switch (source.kind) {
+    case "missing":
+      return { title: t("source.missing"), body: t("source.missingBody", { file: readable(source.path) }) };
+    case "failed":
+      return { title: t("source.failed"), body: failure(text, source.error) };
+    default:
+      return { title: t("source.noLine"), body: t("source.noLineBody") };
+  }
+}
+
 /** Stands in for the source: why there is none, and the bytecode. */
 function NoSource({ source }: { source: Source }) {
   const text = useText();
   const { t } = text;
   const moment = useDebuggerState((state) => state.moment);
   const symbols = useDebuggerState((state) => state.overview.symbols);
-  const shown = useInternals(moment);
-  const frame = moment?.state.frames[moment.frame];
-  const missing = source.kind === "missing";
+  const { shown, late, error } = useInternals(moment);
+  const behind = useLag(late);
+  if (!moment) return null;
+  const ended = moment.state.frames.length === 0;
+  const { title, body } = whyNoSource(text, source, ended);
+  const frame = shown?.moment.state.frames[shown.moment.frame];
   return (
     <div className="flex h-full flex-col">
-      {symbols && (
+      {(symbols || ended) && (
         <div className="flex-none px-5 pt-2.5 pb-3">
-          <h2>{t(missing ? "source.missing" : "source.noLine")}</h2>
-          <p className="mt-0.5 max-w-[680px] text-small wrap-anywhere">
-            {missing ? t("source.missingBody", { file: source.path }) : t("source.noLineBody")}
-          </p>
-          {missing && (
+          <h2>{title}</h2>
+          <p className="mt-0.5 max-w-[680px] text-small wrap-anywhere">{body}</p>
+          {source.kind === "missing" && (
             <pre className="command mt-2 max-w-[680px] py-2! font-mono" tabIndex={0}>
               hindsight serve wordcount.hsr --source FOLDER
             </pre>
           )}
         </div>
       )}
-      {shown && <Bytecode shown={shown} title={t("code.title", { function: frame ? functionName(text, frame) : "" })} />}
+      {error && <p className="px-5 pt-2.5 text-small">{failure(text, error)}</p>}
+      {shown && !ended && (
+        <div className={`flex min-h-0 flex-1 flex-col ${behind ? "stale" : ""}`}>
+          <Bytecode shown={shown} title={t("code.title", { function: frame ? functionName(text, frame) : "" })} />
+        </div>
+      )}
     </div>
   );
 }
@@ -85,9 +105,10 @@ function NoSource({ source }: { source: Source }) {
 export function CodePane({ source, caret }: { source: Source; caret: Caret }) {
   const { t } = useText();
   const changed = useDebuggerState((state) => state.changed);
+  const ended = useDebuggerState((state) => state.moment?.state.frames.length === 0);
   const several = useDebuggerState((state) => state.overview.files.filter(({ available }) => available).length > 1);
   return (
-    <div className="pane pane-main flex flex-col">
+    <div className={`pane pane-main flex flex-col ${ended ? "narrow:h-auto" : ""}`}>
       {source.kind === "text" && (
         <>
           {several && (
@@ -101,7 +122,7 @@ export function CodePane({ source, caret }: { source: Source; caret: Caret }) {
       <p className="sr-only" role="status">
         {changed && t(changed.on ? "source.breakpointOn" : "source.breakpointOff", { line: String(changed.line) })}
       </p>
-      {(source.kind === "missing" || source.kind === "none") && <NoSource source={source} />}
+      {source.kind !== "text" && source.kind !== "waiting" && <NoSource source={source} />}
     </div>
   );
 }

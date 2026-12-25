@@ -65,7 +65,12 @@
   h2 {
     font-weight: 700;
   }
-  button:not(:disabled) {
+  span,
+  b {
+    /* Names from the program must not turn the words around them. */
+    unicode-bidi: isolate;
+  }
+  button:not([aria-disabled="true"]) {
     cursor: pointer;
   }
   .font-mono,
@@ -79,6 +84,10 @@
   :focus-visible {
     outline: 2px solid var(--color-now);
     outline-offset: 2px;
+  }
+  h1:focus-visible {
+    /* It only takes the focus of a button that went away and does nothing itself. */
+    outline: none;
   }
 }
 
@@ -102,7 +111,7 @@
     &:active {
       background: var(--color-rule);
     }
-    &:disabled {
+    &[aria-disabled="true"] {
       color: var(--color-off);
       border: 1px dashed var(--color-rule);
       background: none;
@@ -263,6 +272,12 @@
     color: var(--color-dark);
     font-weight: 700;
   }
+  .cell-doubt {
+    background: var(--color-edge);
+    > span {
+      color: var(--color-quiet);
+    }
+  }
   .cell-none {
     inset-block: 50% auto;
     height: 0;
@@ -318,6 +333,22 @@
   .stale {
     outline: 2px dashed var(--color-bone);
     outline-offset: -2px;
+  }
+
+  .note-stale {
+    position: absolute;
+    right: var(--side);
+    bottom: 8px;
+    z-index: 5;
+    padding: 5px 10px;
+    background: var(--color-bone);
+    color: var(--color-dark);
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 700;
+    @variant narrow {
+      position: fixed;
+    }
   }
 
   .instruction {

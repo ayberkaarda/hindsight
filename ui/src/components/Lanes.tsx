@@ -4,7 +4,7 @@ import { hex } from "../format.ts";
 import { useText, type Text } from "../i18n/index.ts";
 import { useDebugger, useDebuggerState } from "./context.ts";
 import { useLag, useWidth } from "./hooks.ts";
-import { functionName } from "./names.ts";
+import { failure, functionName } from "./names.ts";
 import { timelineShare } from "./Timeline.tsx";
 import { useLanes, type Shown } from "./useLanes.ts";
 
@@ -22,13 +22,14 @@ const marks: Record<Cell["mark"], string> = {
   bad: "cell-bad",
   past: "cell-past",
   write: "cell-write",
+  doubt: "cell-doubt",
   none: "cell-none",
 };
 
-function LaneRow({ lane, shown, plot }: { lane: Lane; shown: Shown; plot: number }) {
+function LaneRow({ lane, shown, now, plot }: { lane: Lane; shown: Shown; now: number; plot: number }) {
   const text = useText();
   const { t } = text;
-  const { name, note, inline } = laneNames(text, lane, shown);
+  const { name, note, inline } = laneNames(text, lane, shown, now);
   const count = shown.ticks.length;
   return (
     <div className={`timed border-b border-rule ${heights[lane.kind]}`}>
@@ -39,7 +40,8 @@ function LaneRow({ lane, shown, plot }: { lane: Lane; shown: Shown; plot: number
       <ul className="plot font-mono" aria-label={`${name} ${note}`}>
         {lane.cells.map((cell) => {
           // The bytes of a failed access do not exist.
-          const value = lane.kind === "bytes" && cell.mark === "bad" ? t("timeline.trap") : cell.text;
+          const known = lane.kind === "bytes" && cell.mark === "bad" ? t("timeline.trap") : cell.text;
+          const value = cell.mark === "doubt" ? t("lanes.doubt", { value: known }) : known;
           const width = ((cell.to - cell.from) / count) * plot;
           const at = shown.ticks[cell.from];
           return (
@@ -54,7 +56,7 @@ function LaneRow({ lane, shown, plot }: { lane: Lane; shown: Shown; plot: number
             >
               {cell.mark !== "none" && (
                 <>
-                  <span aria-hidden="true">{fit(value, width)}</span>
+                  <span aria-hidden="true">{fit(cell.mark === "doubt" ? `${known} ?` : known, width)}</span>
                   <span className="sr-only">
                     {t("timeline.tick", { tick: at ?? 0 })}: {value}
                   </span>
@@ -68,14 +70,14 @@ function LaneRow({ lane, shown, plot }: { lane: Lane; shown: Shown; plot: number
   );
 }
 
-function laneNames(text: Text, { kind, name }: Lane, shown: Shown): { name: string; note: string; inline?: boolean } {
+function laneNames(text: Text, { kind, name }: Lane, shown: Shown, now: number): { name: string; note: string; inline?: boolean } {
   const { t } = text;
   const { answered } = shown;
   const place = answered?.place;
   switch (kind) {
     case "line":
     case "bytecode": {
-      const frame = shown.facts.find((fact) => fact?.tick === (answered?.write ?? fact?.tick))?.state.frames[0];
+      const frame = shown.facts.find((fact) => fact?.tick === now)?.state.frames[0];
       return { name: t(`lanes.${kind}`), note: frame ? functionName(text, frame) : "" };
     }
     case "value": {
@@ -158,12 +160,13 @@ function Lens({ now, end, share }: { now: number; end: number; share: number }) 
 
 /** The ticks around the current one: which line runs, what a value is, what the memory does. */
 export function Lanes({ stale }: { stale: boolean }) {
-  const { t, number } = useText();
+  const text = useText();
+  const { t, number } = text;
   const debug = useDebugger();
   const { overview } = debug.get();
   const moment = useDebuggerState((state) => state.moment);
   const position = useDebuggerState((state) => state.position);
-  const { shown, late } = useLanes();
+  const { shown, late, error } = useLanes();
   const behind = useLag(late, 150);
   const body = useRef<HTMLDivElement>(null);
   const width = useWidth(body);
@@ -181,6 +184,11 @@ export function Lanes({ stale }: { stale: boolean }) {
     <section aria-label={t("lanes.label")} className={`relative flex-none ${stale || behind ? "stale" : ""}`}>
       <Lens now={position} end={overview.end} share={timelineShare(overview)} />
       {shown ? <Ruler shown={shown} now={now} /> : <div className="h-[21px]" />}
+      {error && (
+        <p role="status" className="note-stale z-9 max-w-[560px]">
+          {failure(text, error)}
+        </p>
+      )}
       <div className="relative min-h-[125px] border-t border-rule">
         <div className="timed absolute inset-0">
           <div className="label" />
@@ -195,7 +203,7 @@ export function Lanes({ stale }: { stale: boolean }) {
           </div>
         </div>
         <div className="relative">
-          {shown && lanes?.map((lane, at) => <LaneRow key={at} lane={lane} shown={shown} plot={width} />)}
+          {shown && lanes?.map((lane, at) => <LaneRow key={at} lane={lane} shown={shown} now={now} plot={width} />)}
         </div>
         {shown && (
           <div className="timed pointer-events-none absolute inset-0">

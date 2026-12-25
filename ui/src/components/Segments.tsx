@@ -2,7 +2,7 @@ import { memo } from "react";
 import type { Overview } from "../bindings/Overview.ts";
 import { restoring } from "../debugger/profile.ts";
 import { segmentAt } from "../debugger/ticks.ts";
-import { plural, useText } from "../i18n/index.ts";
+import { useText } from "../i18n/index.ts";
 import { useDebuggerState } from "./context.ts";
 import { timelineShare } from "./Timeline.tsx";
 
@@ -48,8 +48,8 @@ export function Segments() {
   const { full, changes } = restoring(segments, current);
   const restore =
     full === null
-      ? t(changes === 0 ? "segments.fromStartOnly" : plural(changes, "segments.fromStartOne", "segments.fromStart"), { count: changes })
-      : t(changes === 0 ? "segments.fromFullOnly" : plural(changes, "segments.fromFullOne", "segments.fromFull"), {
+      ? t(changes === 0 ? "segments.fromStartOnly" : "segments.fromStart", { count: changes })
+      : t(changes === 0 ? "segments.fromFullOnly" : "segments.fromFull", {
           segment: full,
           count: changes,
         });

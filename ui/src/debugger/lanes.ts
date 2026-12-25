@@ -1,9 +1,9 @@
 import type { PlaceView } from "../bindings/PlaceView.ts";
 import { hex, hexByte, hexBytes } from "../format.ts";
 import type { Fact } from "./facts.ts";
-import { decode, type Format } from "./values.ts";
+import { decode, uncertain, type Format } from "./values.ts";
 
-type Mark = "known" | "bad" | "past" | "write" | "none";
+type Mark = "known" | "bad" | "past" | "write" | "doubt" | "none";
 
 /** A value and the ticks at which it stays the same. */
 export interface Cell {
@@ -149,6 +149,7 @@ export function lanesOf({ facts, symbols, trap, label, answered }: Scene, now: n
         map((fact, index) => {
           const { row } = fact;
           if (!row || row.missing || !same.some((call) => call[index])) return nothing;
+          if (uncertain(row)) return { text: row.head, mark: "doubt" };
           return { text: row.head, mark: row.outside ? "bad" : past(fact) ? "past" : "known" };
         }),
       ),

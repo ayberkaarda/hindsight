@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileName, hex, letters, littleEndian, parseAddress, parseBytes, parseTick } from "./format.ts";
+import { fileName, hex, letters, littleEndian, parseAddress, parseBytes, parseTick, readable } from "./format.ts";
 
 describe("ticks", () => {
   it.each([
@@ -42,4 +42,10 @@ it("reads bytes", () => {
 it("shortens a path", () => {
   expect(fileName("/a/b/c.rs")).toBe("c.rs");
   expect(fileName("a\\c.rs")).toBe("c.rs");
+});
+
+it("shows marks that turn the text around", () => {
+  expect(readable("a\u202eb\u2066c\u200fd\n")).toBe("a\ufffdb\ufffdc\ufffdd\ufffd");
+  expect(fileName("x/\u202ec.txt")).toBe("\ufffdc.txt");
+  expect(readable("ışığı → 0x10")).toBe("ışığı → 0x10");
 });
