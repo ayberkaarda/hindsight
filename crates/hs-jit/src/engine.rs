@@ -62,6 +62,12 @@ impl Engine {
         self.codes.get(index)
     }
 
+    /// Number of functions that have been compiled.
+    #[must_use]
+    pub fn compiled(&self) -> usize {
+        self.codes.iter().map(|code| code.count()).sum()
+    }
+
     /// Does the same as [`Machine::run`], with the same state at the end.
     pub fn run(&mut self, machine: &mut Machine, limit: u64) -> Exit {
         loop {
@@ -105,7 +111,7 @@ impl Engine {
     /// the processor.
     #[must_use]
     pub fn listing(module: &Module, function: usize) -> Option<Vec<(u32, String)>> {
-        listing(module, function).ok()
+        listing(module, function)
     }
 }
 

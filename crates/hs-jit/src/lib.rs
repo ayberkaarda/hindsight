@@ -55,6 +55,12 @@ mod interpret {
             Self
         }
 
+        /// Number of functions that have been compiled.
+        #[must_use]
+        pub fn compiled(&self) -> usize {
+            0
+        }
+
         /// Does the same as [`Machine::run`].
         pub fn run(&mut self, machine: &mut Machine, limit: u64) -> Exit {
             machine.run(limit)

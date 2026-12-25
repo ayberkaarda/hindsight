@@ -34,7 +34,7 @@ pub use module::{
     Export, ExternType, FuncType, Function, GlobalType, Import, MemoryType, Module, ModuleError, TableType,
     ValType,
 };
-pub use parts::{Parts, Table};
+pub use parts::Parts;
 pub use probe::{Probe, Step};
 pub use state::{State, StateError};
 pub use store::{Extern, Func, Global, Limits, LinkError, Store};

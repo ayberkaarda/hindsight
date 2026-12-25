@@ -10,8 +10,8 @@ use memmap2::{Mmap, MmapMut};
 use crate::compile::{self, border};
 use crate::enter::Entry;
 
-/// Longest function that is compiled, in internal instructions. The assembler
-/// needs a few hundred bytes for each of them while it works.
+/// Longest function that is compiled, in internal instructions. The code can
+/// also be too long, see [`compile::function`].
 const LONGEST: u32 = 200_000;
 /// Most code of one module in bytes. After that new functions stay with the
 /// interpreter.
@@ -87,6 +87,11 @@ impl Code {
         self.functions[function].load(Ordering::Relaxed) == UNKNOWN
     }
 
+    /// Number of functions with code.
+    pub fn count(&self) -> usize {
+        self.functions.iter().filter(|function| function.load(Ordering::Relaxed) == COMPILED).count()
+    }
+
     /// Compiles a function unless that has been tried before.
     pub fn compile(&self, function: usize) {
         let mut pieces = self.pieces.lock().unwrap_or_else(PoisonError::into_inner);
@@ -102,7 +107,7 @@ impl Code {
         if code.len() as u32 > LONGEST || pieces.size >= MOST_CODE || pieces.all.len() >= MOST_PIECES {
             return None;
         }
-        let compiled = compile::function(&self.module, function, self.tracking).ok()?;
+        let compiled = compile::function(&self.module, function, self.tracking).ok()??;
         let memory = executable(&compiled.bytes).ok()?;
         let start = memory.as_ptr().addr() as u64;
         // The code is complete before its addresses can be seen.
@@ -118,9 +123,9 @@ impl Code {
 /// The code of a function as text: for each line the internal instruction that
 /// it belongs to. Lines behind the last one belong to stops in front of
 /// instructions.
-pub(crate) fn listing(module: &Module, function: usize) -> Result<Vec<(u32, String)>, iced_x86::IcedError> {
+pub(crate) fn listing(module: &Module, function: usize) -> Option<Vec<(u32, String)>> {
     use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
-    let compiled = compile::function(module, function, true)?;
+    let compiled = compile::function(module, function, true).ok()??;
     let mut formatter = IntelFormatter::new();
     formatter.options_mut().set_space_after_operand_separator(true);
     formatter.options_mut().set_hex_prefix("0x");
@@ -134,5 +139,5 @@ pub(crate) fn listing(module: &Module, function: usize) -> Result<Vec<(u32, Stri
         formatter.format(&instruction, &mut text);
         lines.push(((start + index as u32).saturating_sub(1).min(end), format!("{offset:4x}  {text}")));
     }
-    Ok(lines)
+    Some(lines)
 }

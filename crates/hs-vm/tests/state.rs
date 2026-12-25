@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test stops at the first surprise")]
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use hs_jit::Engine;
 use hs_vm::{Exit, Extern, Limits, Machine, Module, State, Store};
@@ -19,9 +19,10 @@ const TEXT: &str = r#"(module (memory 1 3) (table 2 8 funcref) (elem (i32.const 
         (i32.add (local.get $n) (i32.const 1))))"#;
 
 fn machine() -> Machine {
+    static MODULE: LazyLock<Arc<Module>> =
+        LazyLock::new(|| Arc::new(Module::new(&wat::parse_str(TEXT).unwrap()).unwrap()));
     let mut store = Store::new(LIMITS);
-    let module = Arc::new(Module::new(&wat::parse_str(TEXT).unwrap()).unwrap());
-    let instance = store.instantiate(&module, &[]).unwrap();
+    let instance = store.instantiate(&MODULE, &[]).unwrap();
     let Some(Extern::Func(func)) = store.export(instance, "f") else { panic!("no function") };
     let mut machine = Machine::new(store);
     machine.call(func, &[12]).unwrap();
@@ -39,11 +40,20 @@ fn try_state(used: &mut Machine, engine: &mut Engine, state: &State) -> bool {
         let exits = [new.run(end), used.run(end)];
         assert_eq!(exits[0], exits[1]);
         assert_eq!(new.state(), used.state());
-        used.restore(state).unwrap();
-        assert_eq!(engine.run(used, end), exits[0]);
-        assert_eq!(new.state(), used.state());
+        // The memory is not part of a state.
+        let mut compiled = machine();
+        compiled.restore(state).unwrap();
+        assert_eq!(engine.run(&mut compiled, end), exits[0]);
+        same(&new, &compiled);
     }
     accepted
+}
+
+fn same(one: &Machine, other: &Machine) {
+    assert_eq!(one.state(), other.state());
+    let (one, other) = (one.store.memory(0).unwrap(), other.store.memory(0).unwrap());
+    assert!(one.bytes() == other.bytes());
+    assert!(one.written_pages().eq(other.written_pages()));
 }
 
 /// Frames at the same place would let a small file name any number of locals.
@@ -80,13 +90,14 @@ fn a_changed_state_is_refused_or_runs() {
         assert!(try_state(&mut used, &mut engine, &state), "the state at tick {tick} is refused");
         let numbers = [0, 1, 2, 7, 100, 250, 299, 300, 301, 65_836, u32::MAX - 1, u32::MAX];
         for number in numbers {
-            let mut changed: Vec<State> = vec![state.clone(); 12];
+            let mut changed: Vec<State> = vec![state.clone(); 13];
             changed[0].pc = number;
             changed[1].base = number;
             changed[2].instance = number;
             changed[3].outermost = Some(number);
             changed[4].stack.resize(number.min(70_000) as usize, 5);
             changed[5].stack.fill(number.into());
+            changed[12].stack.iter_mut().for_each(|slot| *slot |= u64::from(number) << 32);
             changed[6].tables[0].resize(number.min(1_000) as usize, u64::from(number));
             changed[7].memory_pages[0] = number;
             changed[8].globals.resize(number.min(10) as usize, 0);
@@ -101,4 +112,60 @@ fn a_changed_state_is_refused_or_runs() {
         tick += 7;
     }
     assert!(accepted > 1_000 && refused > 1_000, "{accepted} accepted, {refused} refused");
+}
+
+/// The upper half of a slot with a 32-bit value is zero, except in a file that
+/// somebody changed. Every kind of instruction must treat it the same way.
+#[test]
+fn the_upper_half_of_a_slot() {
+    let text = r#"(module (memory 1) (table 2 funcref) (elem (i32.const 0) $g $g)
+        (func $g (param i32) (result i32) (local.get 0))
+        (func (export "f") (param $a f32) (param $i i32) (param $j i32) (result f32) (local $c f32) (local $d f32) (local $e f32)
+            (local.set $d (f32.add (local.get $a) (f32.const 1)))
+            (local.set $c (local.get $a))
+            (local.set $e (select (local.get $c) (local.get $d) (local.get $i)))
+            (f32.store (local.get $i) (f32.neg (local.get $a)))
+            (i32.store8 offset=9000 (local.get $i) (local.get $j))
+            (memory.fill (local.get $i) (local.get $j) (local.get $j))
+            (memory.copy (local.get $j) (local.get $i) (local.get $j))
+            (drop (call_indirect (param i32) (result i32) (local.get $i) (local.get $j)))
+            (drop (table.get 0 (local.get $j)))
+            (block $x (block $y (br_table $x $y (local.get $j))) (local.set $i (i32.shr_u (local.get $i) (local.get $j))))
+            (drop (f64.promote_f32 (local.get $a)))
+            (drop (i32.div_s (local.get $i) (local.get $j)))
+            (drop (i64.extend_i32_s (local.get $i)))
+            (local.get $a)))"#;
+    let module = Arc::new(Module::new(&wat::parse_str(text).unwrap()).unwrap());
+    let start = || {
+        let mut store = Store::new(LIMITS);
+        let instance = store.instantiate(&module, &[]).unwrap();
+        let Some(Extern::Func(func)) = store.export(instance, "f") else { panic!("no function") };
+        let mut machine = Machine::new(store);
+        machine.call(func, &[u64::from(1.5_f32.to_bits()), 40, 1]).unwrap();
+        machine
+    };
+    let mut engine = Engine::new(&module);
+    let mut whole = start();
+    assert_eq!(whole.run(u64::MAX), Exit::Finished);
+    for tick in 0..whole.tick() {
+        let mut machine = start();
+        assert_eq!(machine.run(tick), Exit::Limit);
+        let state = machine.state();
+        for slot in 0..state.stack.len() {
+            let mut changed = state.clone();
+            // With all bits set, an address is just below the memory.
+            let values = [state.stack[slot] | 0xdead_beef << 32, u64::MAX];
+            // The locals can only be seen before the end.
+            let ends = [tick + 3, whole.tick() - 1, u64::MAX].into_iter().filter(|end| *end > tick);
+            for (value, end) in ends.flat_map(|end| values.map(|value| (value, end))) {
+                changed.stack[slot] = value;
+                let (mut one, mut other) = (machine.clone(), machine.clone());
+                one.restore(&changed).unwrap();
+                other.restore(&changed).unwrap();
+                assert_eq!(one.run(end), engine.run(&mut other, end), "slot {slot} at tick {tick}");
+                same(&one, &other);
+            }
+        }
+    }
+    assert!(engine.compiled() > 0 || !Engine::is_supported());
 }

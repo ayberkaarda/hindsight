@@ -80,6 +80,10 @@ enum Cold {
     Border { label: CodeLabel, back: CodeLabel, width: i32 },
 }
 
+/// Most instructions of the processor in one function. The assembler needs about
+/// 250 bytes for each of them, and nothing can interrupt it.
+const MOST_INSTRUCTIONS: usize = 500_000;
+
 /// The code of a function, not bound to an address.
 pub(crate) struct Compiled {
     pub bytes: Vec<u8>,
@@ -107,6 +111,8 @@ pub(crate) struct Compiler<'m> {
     rest: u32,
     values: Cache<{ VALUES.len() }>,
     floats: Cache<{ FLOATS.len() }>,
+    /// For each register for floats whether it holds all 64 bits of its slot
+    whole: [bool; FLOATS.len()],
     cold: Vec<Cold>,
     tracking: bool,
     /// The blocks of the function
@@ -115,6 +121,11 @@ pub(crate) struct Compiler<'m> {
 
 pub(crate) fn slot(number: u16) -> AsmMemoryOperand {
     qword_ptr(rbx + i32::from(number) * 8)
+}
+
+/// Where a field of a table is, counted from the first table.
+fn table_field(table: u32, offset: usize) -> i32 {
+    table as i32 * size_of::<Table>() as i32 + offset as i32
 }
 
 /// What comes after an instruction.
@@ -153,6 +164,9 @@ fn in_code(op: Op) -> bool {
                 | Op::GlobalGet
                 | Op::GlobalSet
                 | Op::MemorySize
+                | Op::RefFunc
+                | Op::TableGet
+                | Op::TableSize
                 | Op::MemoryCopy
                 | Op::MemoryFill
         )
@@ -199,8 +213,12 @@ fn blocks(asm: &mut CodeAssembler, module: &Module, function: usize) -> Vec<Bloc
 }
 
 /// Compiles a function. Without `tracking` the map of written pages stays as it
-/// is.
-pub(crate) fn function(module: &Module, function: usize, tracking: bool) -> Result<Compiled, IcedError> {
+/// is. Returns nothing if the code would be too long.
+pub(crate) fn function(
+    module: &Module,
+    function: usize,
+    tracking: bool,
+) -> Result<Option<Compiled>, IcedError> {
     let mut asm = CodeAssembler::new(64)?;
     let mut blocks = blocks(&mut asm, module, function);
     let mut compiler = Compiler {
@@ -210,6 +228,7 @@ pub(crate) fn function(module: &Module, function: usize, tracking: bool) -> Resu
         rest: 0,
         values: Cache::default(),
         floats: Cache::default(),
+        whole: [false; FLOATS.len()],
         cold: Vec::new(),
         tracking,
         labels: blocks.iter().map(|block| (block.start, block.label)).collect(),
@@ -223,6 +242,9 @@ pub(crate) fn function(module: &Module, function: usize, tracking: bool) -> Resu
         }
         compiler.asm.set_label(&mut block.label)?;
         compiler.block(block, &mut firsts)?;
+        if compiler.is_too_long() {
+            return Ok(None);
+        }
     }
     firsts.push(compiler.asm.instructions().len());
     compiler.rare_cases()?;
@@ -237,7 +259,7 @@ pub(crate) fn function(module: &Module, function: usize, tracking: bool) -> Resu
     let start = module.functions()[function].code.start;
     let entries = blocks.iter().filter(|block| block.entry);
     let entries = entries.map(|block| (block.start, offsets[(block.start - start) as usize])).collect();
-    Ok(Compiled { bytes: result.code_buffer, entries, offsets })
+    Ok(Some(Compiled { bytes: result.code_buffer, entries, offsets }))
 }
 
 impl Compiler<'_> {
@@ -262,8 +284,16 @@ impl Compiler<'_> {
             self.values.next_instruction();
             self.floats.next_instruction();
             self.instruction(*instr)?;
+            if self.is_too_long() {
+                break;
+            }
         }
         Ok(())
+    }
+
+    fn is_too_long(&self) -> bool {
+        // A rare case has at most five instructions.
+        self.asm.instructions().len() + self.cold.len() * 5 > MOST_INSTRUCTIONS
     }
 
     fn rare_cases(&mut self) -> Done {
@@ -349,7 +379,11 @@ impl Compiler<'_> {
         if let Some(index) = self.floats.find(number) {
             return Ok(FLOATS[index]);
         }
-        let register = FLOATS[self.floats.take(number)];
+        let index = self.floats.take(number);
+        let register = FLOATS[index];
+        // The upper half of a 32-bit slot is zero, except in a state from a
+        // damaged file.
+        self.whole[index] = double;
         if double {
             self.asm.movq(register, slot(number))?;
         } else {
@@ -361,7 +395,9 @@ impl Compiler<'_> {
     /// A register for a new floating-point value of a slot.
     pub fn float_result(&mut self, number: u16) -> AsmRegisterXmm {
         self.values.forget(number);
-        FLOATS[self.floats.take(number)]
+        let index = self.floats.take(number);
+        self.whole[index] = true;
+        FLOATS[index]
     }
 
     /// The upper half of a 32-bit value is zero in the register.
@@ -383,7 +419,7 @@ impl Compiler<'_> {
     }
 
     fn copy(&mut self, to: u16, from: u16) -> Done {
-        if let Some(index) = self.floats.find(from) {
+        if let Some(index) = self.floats.find(from).filter(|index| self.whole[*index]) {
             let result = self.float_result(to);
             self.asm.movaps(result, FLOATS[index])?;
             return self.store_float(to, result);
@@ -506,6 +542,21 @@ impl Compiler<'_> {
                     self.asm.shr(result.q, hs_vm::WASM_PAGE.trailing_zeros() as i32)?;
                     self.store_result(d, result)?;
                 }
+                Op::RefFunc => {
+                    self.asm.mov(rax, context!(func_addresses))?;
+                    self.asm.mov(eax, dword_ptr(rax + imm as i32 * 4))?;
+                    self.asm.add(rax, 1)?;
+                    self.store_rax(d)?;
+                }
+                Op::TableSize => {
+                    self.asm.mov(rax, context!(tables))?;
+                    self.asm.mov(rax, qword_ptr(rax + table_field(imm, offset_of!(Table, length))))?;
+                    self.store_rax(d)?;
+                }
+                Op::TableGet => {
+                    self.table_entry(imm, a)?;
+                    self.store_rax(d)?;
+                }
                 Op::MemoryCopy => self.move_bytes(d, true, a, b)?,
                 Op::MemoryFill => self.move_bytes(d, false, a, b)?,
                 _ => self.leave_at(self.pc, Reason::Interpret)?,
@@ -565,10 +616,11 @@ impl Compiler<'_> {
     fn leave_function(&mut self, first: u16, count: u16) -> Done {
         let frame = |offset: usize| dword_ptr(r11 + (offset as i32 - FRAME));
         let otherwise = self.otherwise();
-        // The outermost function and functions called by another instance
+        // The outermost function, whose position is behind all others, and
+        // functions called by another instance
         self.asm.mov(edx, frame(offset_of!(Frame, return_pc)))?;
-        self.asm.cmp(edx, -1)?;
-        self.asm.je(otherwise)?;
+        self.asm.cmp(rdx, qword_ptr(context!(entries_length)))?;
+        self.asm.jae(otherwise)?;
         self.asm.mov(eax, frame(offset_of!(Frame, return_instance)))?;
         self.asm.cmp(eax, dword_ptr(context!(instance)))?;
         self.asm.jne(otherwise)?;
@@ -582,16 +634,21 @@ impl Compiler<'_> {
         self.go()
     }
 
-    fn call_indirect(&mut self, instr: Instr) -> Done {
+    /// Loads the entry of a table with the index in a slot into `rax`.
+    fn table_entry(&mut self, table: u32, index: u16) -> Done {
         let otherwise = self.otherwise();
-        let table = i32::from(instr.b) * size_of::<Table>() as i32;
-        let index = self.value(instr.a)?;
+        let index = self.value(index)?;
         self.asm.mov(eax, index.d)?;
         self.asm.mov(rcx, context!(tables))?;
-        self.asm.cmp(rax, qword_ptr(rcx + (table + offset_of!(Table, length) as i32)))?;
+        self.asm.cmp(rax, qword_ptr(rcx + table_field(table, offset_of!(Table, length))))?;
         self.asm.jae(otherwise)?;
-        self.asm.mov(rcx, qword_ptr(rcx + (table + offset_of!(Table, entries) as i32)))?;
-        self.asm.mov(rax, qword_ptr(rcx + rax * 8))?;
+        self.asm.mov(rcx, qword_ptr(rcx + table_field(table, offset_of!(Table, entries))))?;
+        self.asm.mov(rax, qword_ptr(rcx + rax * 8))
+    }
+
+    fn call_indirect(&mut self, instr: Instr) -> Done {
+        let otherwise = self.otherwise();
+        self.table_entry(u32::from(instr.b), instr.a)?;
         self.asm.sub(rax, 1)?;
         self.asm.jb(otherwise)?;
         self.asm.cmp(rax, qword_ptr(context!(funcs_length)))?;
@@ -868,11 +925,11 @@ impl Compiler<'_> {
         self.store_result(d, result)
     }
 
-    /// Division and remainder. The interpreter does what can trap, and with it
-    /// every signed division by -1.
+    /// Division and remainder. The interpreter does what traps.
     fn divide(&mut self, name: &str, wide: bool, d: u16, a: u16, other: Operand) -> Done {
         let signed = name.ends_with("_s");
         let otherwise = self.otherwise();
+        let [mut usual, mut done] = [(); 2].map(|()| self.asm.create_label());
         let left = self.value(a)?;
         match other {
             Operand::Slot(b) => {
@@ -884,21 +941,35 @@ impl Compiler<'_> {
                     self.asm.test(ecx, ecx)?;
                 }
                 self.asm.je(otherwise)?;
-                if signed {
-                    if wide {
-                        self.asm.cmp(rcx, -1)?;
-                    } else {
-                        self.asm.cmp(ecx, -1)?;
-                    }
-                    self.asm.je(otherwise)?;
-                }
             }
             Operand::Number(number) => {
-                if number == 0 || (signed && number == -1) {
+                if number == 0 {
                     self.asm.jmp(otherwise)?;
                 }
                 self.asm.mov(rcx, i64::from(number))?;
             }
+        }
+        // The processor cannot divide the smallest number by -1.
+        if signed && !matches!(other, Operand::Number(number) if number != -1) {
+            if wide {
+                self.asm.cmp(rcx, -1)?;
+            } else {
+                self.asm.cmp(ecx, -1)?;
+            }
+            self.asm.jne(usual)?;
+            if name.starts_with("rem") {
+                self.asm.xor(eax, eax)?;
+            } else {
+                self.asm.mov(rax, left.q)?;
+                if wide {
+                    self.asm.neg(rax)?;
+                } else {
+                    self.asm.neg(eax)?;
+                }
+                self.asm.jo(otherwise)?;
+            }
+            self.asm.jmp(done)?;
+            self.asm.set_label(&mut usual)?;
         }
         self.asm.mov(rax, left.q)?;
         match (wide, signed) {
@@ -923,6 +994,7 @@ impl Compiler<'_> {
         if name.starts_with("rem") {
             self.asm.mov(rax, rdx)?;
         }
+        self.asm.set_label(&mut done)?;
         self.store_rax(d)
     }
 

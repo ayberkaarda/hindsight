@@ -19,7 +19,7 @@ memmap2.workspace = true
 insta.workspace = true
 wat.workspace = true
 
-# The same as for the workspace, except that one module may use `unsafe`.
+# The same as for the workspace, except that `unsafe` can be allowed for a module or a call.
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

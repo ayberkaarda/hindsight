@@ -1,11 +1,15 @@
-//! The border between Rust and the compiled code. This is the only module with
-//! `unsafe` code.
+//! The border between Rust and the compiled code. All `unsafe` code is here,
+//! except for the call of [`enter`] in `engine.rs`.
 
 #![allow(unsafe_code, reason = "running compiled code needs it")]
 
 use std::mem::offset_of;
 
 use hs_vm::{Frame, Func, Global, Parts};
+
+/// Slots that one frame can address. The stack is longer by so many than its
+/// limit.
+const WINDOW: usize = 1 << 16;
 
 /// What compiled code needs from the machine. It keeps the address of this
 /// structure in `r15`.
@@ -29,11 +33,13 @@ pub(crate) struct Context {
     pub global_addresses: *const u32,
     pub funcs: *const Func,
     pub funcs_length: u64,
+    pub func_addresses: *const u32,
     pub types: *const u32,
     pub tables: *const Table,
     /// For each internal instruction where its code begins, see
     /// [`crate::code::Code`]
     pub entries: *const u64,
+    pub entries_length: u64,
     /// The code that returns to Rust
     pub leave: u64,
     /// Instructions until the limit
@@ -95,12 +101,21 @@ pub(crate) unsafe fn enter(parts: Parts<'_>, entry: Entry<'_>, limit: u64) -> Re
     let deepest = parts.limits.call_depth as usize;
     // The code adds a frame before the function that is called looks at the
     // depth.
-    parts.frames.reserve((deepest + 2).saturating_sub(depth));
-    let tables: Vec<_> = parts
-        .tables
-        .iter()
-        .map(|table| Table { entries: table.0.as_ptr(), length: table.0.len() as u64 })
-        .collect();
+    parts.frames.reserve((deepest + 2).saturating_sub(depth).max(1));
+    // The store of a machine can be exchanged, also by one with other limits.
+    let slots = parts.stack.len().saturating_sub(WINDOW);
+    assert!(parts.limits.stack_slots as usize <= slots && *parts.base as usize <= slots);
+    let table = |entries: &[u64]| Table { entries: entries.as_ptr(), length: entries.len() as u64 };
+    // Most modules have one table, and this happens often.
+    let mut few = [table(&[]); 4];
+    let many: Vec<_>;
+    let tables = if parts.tables().len() <= few.len() {
+        few.iter_mut().zip(parts.tables()).for_each(|(place, entries)| *place = table(entries));
+        few.as_slice()
+    } else {
+        many = parts.tables().map(table).collect();
+        many.as_slice()
+    };
     let stack = parts.stack.as_mut_ptr();
     let frames = parts.frames.as_mut_ptr();
     let mut context = Context {
@@ -116,9 +131,11 @@ pub(crate) unsafe fn enter(parts: Parts<'_>, entry: Entry<'_>, limit: u64) -> Re
         global_addresses: parts.global_addresses.as_ptr(),
         funcs: parts.funcs.as_ptr(),
         funcs_length: parts.funcs.len() as u64,
+        func_addresses: parts.func_addresses.as_ptr(),
         types: parts.types.as_ptr(),
         tables: tables.as_ptr(),
         entries: entry.entries.as_ptr().cast(),
+        entries_length: entry.entries.len() as u64,
         leave: entry.leave,
         left: limit - *parts.tick,
         instance: parts.instance,

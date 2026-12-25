@@ -517,6 +517,8 @@ fn official_test_suite() {
         let reports = run_all(&files, None);
         let engine = Engine::default();
         let compiled = run_all(&files, Engine::is_supported().then_some(&engine));
+        #[cfg(target_arch = "x86_64")]
+        assert!(Engine::is_supported(), "this processor is too old to compare the engines");
         let failures: Vec<_> = reports
             .iter()
             .chain(&compiled)

@@ -5,11 +5,7 @@ use std::sync::Arc;
 use crate::machine::{Frame, Machine};
 use crate::memory::Memory;
 use crate::module::Module;
-use crate::store::{Func, Global, Limits};
-
-/// A table as compiled code sees it.
-#[derive(Debug, Clone, Copy)]
-pub struct Table<'m>(pub &'m [u64]);
+use crate::store::{Func, Global, Limits, Table};
 
 /// Everything that instructions of the running instance use directly. An engine
 /// that changes it must leave exactly what the interpreter would leave at the
@@ -40,13 +36,23 @@ pub struct Parts<'m> {
     pub global_addresses: &'m [u32],
     /// The functions of all instances
     pub funcs: &'m [Func],
+    /// For each function of the module its position in `funcs`
+    pub func_addresses: &'m [u32],
     /// For each type of the module the number that is in `funcs`
     pub types: &'m [u32],
-    /// The tables of the module. An entry is 0 or the position in `funcs` plus
-    /// one.
-    pub tables: Vec<Table<'m>>,
+    all_tables: &'m [Table],
+    table_addresses: &'m [u32],
     /// The limits of the machine
     pub limits: Limits,
+}
+
+impl<'m> Parts<'m> {
+    /// The tables of the module. An entry is 0 or the position in `funcs` plus
+    /// one.
+    pub fn tables(&self) -> impl ExactSizeIterator<Item = &'m [u64]> + use<'m> {
+        let all = self.all_tables;
+        self.table_addresses.iter().map(move |address| all[*address as usize].entries.as_slice())
+    }
 }
 
 impl Machine {
@@ -73,12 +79,10 @@ impl Machine {
             globals: &mut store.globals,
             global_addresses: &instance.globals,
             funcs: &store.funcs,
+            func_addresses: &instance.funcs,
             types: &instance.types,
-            tables: instance
-                .tables
-                .iter()
-                .map(|table| Table(&store.tables[*table as usize].entries))
-                .collect(),
+            all_tables: &store.tables,
+            table_addresses: &instance.tables,
             limits: store.limits,
         })
     }

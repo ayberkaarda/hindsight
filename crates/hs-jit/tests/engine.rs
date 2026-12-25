@@ -132,3 +132,102 @@ fn extreme_functions() {
         }
     }
 }
+
+/// Without this, every other test could compare the interpreter with itself.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn functions_are_compiled() {
+    assert!(Engine::is_supported(), "this processor is too old for the tests of the compiler");
+    let module = module(MIXED);
+    let mut engine = Engine::new(&module);
+    assert_eq!(engine.compiled(), 0);
+    assert_eq!(engine.run(&mut started(&module, &[6], Limits::default()), u64::MAX), Exit::Finished);
+    assert_eq!(engine.compiled(), 2);
+}
+
+/// Runs with both engines and compares everything at the end.
+fn same(module: &Arc<Module>, arguments: &[u64]) -> Exit {
+    let mut compiled = started(module, arguments, Limits::default());
+    let mut interpreted = compiled.clone();
+    let mut engine = Engine::new(module);
+    let exit = engine.run(&mut compiled, u64::MAX);
+    assert!(engine.compiled() > 0 || !Engine::is_supported());
+    assert_eq!(exit, interpreted.run(u64::MAX), "{arguments:?}");
+    assert_eq!(compiled.state(), interpreted.state(), "{arguments:?}");
+    if let (Some(one), Some(other)) = (compiled.store.memory(0), interpreted.store.memory(0)) {
+        assert!(one.bytes() == other.bytes(), "{arguments:?}");
+        assert!(one.written_pages().eq(other.written_pages()), "{arguments:?}");
+    }
+    exit
+}
+
+#[test]
+fn copies_mark_each_page() {
+    let module = module(
+        r#"(module (memory 1) (func (export "f") (param i32 i32 i32 i32)
+            (if (local.get 3)
+                (then (memory.copy (local.get 0) (local.get 1) (local.get 2)))
+                (else (memory.fill (local.get 0) (local.get 1) (local.get 2))))))"#,
+    );
+    for target in [0, 1, 4095, 4096, 8000, 65_535, 65_536, 65_537, u64::from(u32::MAX)] {
+        for source in [0, 100, 4000, 20_000, 61_440, 65_536, u64::from(u32::MAX)] {
+            for length in [0, 1, 2, 96, 97, 193, 4095, 4096, 4097, 9000, u64::from(u32::MAX)] {
+                same(&module, &[target, source, length, 0]);
+                same(&module, &[target, source, length, 1]);
+            }
+        }
+    }
+}
+
+#[test]
+fn division_at_the_borders() {
+    for (ty, borders) in [
+        ("i32", [0, 1, 2, 7, 0x7fff_ffff, 0x8000_0000, 0x8000_0001, 0xffff_ffff]),
+        ("i64", [0, 1, 2, 7, u64::MAX >> 1, 1 << 63, (1 << 63) + 1, u64::MAX]),
+    ] {
+        for name in ["div_s", "rem_s", "div_u", "rem_u"] {
+            let text = |right: &str| {
+                module(&format!(
+                    r#"(module (func (export "f") (param {ty} {ty}) (result {ty}) ({ty}.{name} (local.get 0) {right})))"#
+                ))
+            };
+            let (slots, minus_one, zero) =
+                (text("(local.get 1)"), text(&format!("({ty}.const -1)")), text(&format!("({ty}.const 0)")));
+            for left in borders {
+                for right in borders {
+                    let exit = same(&slots, &[left, right]);
+                    assert_eq!(right == 0, exit == Exit::Trapped(Trap::DivisionByZero));
+                }
+                same(&minus_one, &[left, 1]);
+                same(&zero, &[left, 1]);
+            }
+        }
+    }
+}
+
+#[test]
+fn tables_and_references() {
+    let module = module(
+        r#"(module (table 3 funcref) (table 7 externref) (elem (i32.const 1) $f)
+            (func $f (export "f") (param $index i32) (result i32 i32 funcref funcref)
+                (table.size 0) (table.size 1) (ref.func $f) (table.get 0 (local.get $index))))"#,
+    );
+    for index in [0, 1, 2, 3, u64::from(u32::MAX)] {
+        let exit = same(&module, &[index]);
+        assert_eq!(exit, if index < 3 { Exit::Finished } else { Exit::Trapped(Trap::TableOutOfBounds) });
+    }
+}
+
+/// Few instructions can need much code. That would take long, and nothing could
+/// interrupt it.
+#[test]
+fn code_has_a_limit() {
+    let calls = "(call_indirect (i32.const 0))".repeat(90_000);
+    let module = module(&format!(
+        r#"(module (table 1 funcref) (func (export "f") (call $long)) (func $long {calls}))"#
+    ));
+    let mut engine = Engine::new(&module);
+    let mut machine = started(&module, &[], Limits::default());
+    assert!(matches!(engine.run(&mut machine, u64::MAX), Exit::Trapped(_)));
+    assert!(engine.compiled() < 2);
+}
