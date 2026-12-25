@@ -18,12 +18,12 @@ use crate::watch::{Direction, Found, Outcome};
 use crate::{Cancel, QueryError, Timeline, Watch};
 
 /// The result of a search.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
     /// The tick of the instruction, or nothing if there is none
     pub tick: Option<u64>,
-    /// Number of segments up to the answer that were replayed
-    pub scanned: usize,
+    /// Segments up to the answer that were replayed, in the order of the search
+    pub replayed: Vec<usize>,
     /// Number of segments up to the answer that were skipped with the help of the index
     pub skipped: usize,
 }
@@ -116,21 +116,22 @@ fn check_range(recording: &Recording, tick: u64) -> Result<(), QueryError> {
 fn search(
     recording: &Recording,
     watch: &Watch,
-    order: impl ExactSizeIterator<Item = usize> + Send,
+    order: impl ExactSizeIterator<Item = usize> + Clone + Send,
     direction: Direction,
     range: (u64, u64),
     cancel: &Cancel,
 ) -> Result<Answer, QueryError> {
     cancel.check()?;
     let count = order.len();
-    let mut answer = Answer { tick: None, scanned: 0, skipped: 0 };
+    cancel.expect(count);
+    let mut answer = Answer { tick: None, replayed: Vec::new(), skipped: 0 };
     if watch.is_impossible(recording.module()) {
         answer.skipped = count;
         return Ok(answer);
     }
     // Each thread takes the next segment. A result ends all work on segments
     // that are further away.
-    let queue = Mutex::new((order.enumerate(), Vec::new()));
+    let queue = Mutex::new((order.clone().enumerate(), vec![false; count]));
     let nearest = AtomicUsize::new(usize::MAX);
     let work = || {
         let mut results = Vec::new();
@@ -143,13 +144,15 @@ fn search(
                     return results;
                 }
                 if recording.segment(index).is_some_and(|segment| watch.misses(segment)) {
-                    skipped.push(position);
+                    skipped[position] = true;
+                    cancel.advance();
                     continue;
                 }
                 (position, index)
             };
             let stop = || nearest.load(Ordering::Relaxed) < position;
             let found = scan(recording, watch, index, direction, range, cancel, stop);
+            cancel.advance();
             // An error counts like a result: only what is nearer can still
             // answer the question.
             if !matches!(found, Ok(Found::Nothing)) {
@@ -168,14 +171,14 @@ fn search(
     // Threads may have looked at segments behind the answer. They do not
     // count, so that the numbers are the same every time.
     let nearest = results.into_iter().min_by_key(|(position, _)| *position);
-    let (order, skipped) = queue.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let (_, skipped) = queue.into_inner().unwrap_or_else(PoisonError::into_inner);
     let last = match &nearest {
         Some((position, _)) => *position + 1,
         None => count,
     };
-    drop(order);
-    answer.skipped = skipped.iter().filter(|position| **position < last).count();
-    answer.scanned = last - answer.skipped;
+    let replayed = order.zip(skipped).take(last).filter(|(_, skipped)| !skipped);
+    answer.replayed = replayed.map(|(index, _)| index).collect();
+    answer.skipped = last - answer.replayed.len();
     if let Some((_, found)) = nearest
         && let Found::At(tick) = found?
     {

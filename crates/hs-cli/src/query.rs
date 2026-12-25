@@ -332,7 +332,7 @@ pub(crate) fn find(options: &Find) -> Result<(), CliError> {
         Some(tick) => timeline.first(&watch, tick, &cancel)?,
         None => timeline.last(&watch, tick, &cancel)?,
     };
-    eprintln!("{} segments replayed, {} skipped", answer.scanned, answer.skipped);
+    eprintln!("{} segments replayed, {} skipped", answer.replayed.len(), answer.skipped);
     let found = answer.tick.ok_or_else(none)?;
     if let Some((path, frame, variable)) = variable {
         belongs(

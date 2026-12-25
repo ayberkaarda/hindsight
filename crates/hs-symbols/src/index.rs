@@ -204,6 +204,14 @@ impl Symbols {
         all.filter(|(_, at)| (at.file, at.line) == (file, line)).map(|(range, _)| range).collect()
     }
 
+    /// The code of all lines of the files that are `wanted`, from each place
+    /// where a line begins up to the next one.
+    #[must_use]
+    pub fn all_lines(&self, wanted: impl Fn(u32) -> bool) -> Vec<Range<u32>> {
+        let all = self.statements(&self.rows, |_| true).into_iter();
+        all.filter(|(_, at)| wanted(at.file)).map(|(range, _)| range).collect()
+    }
+
     /// The nearest lines before and after a line that have code.
     #[must_use]
     pub fn near_lines(&self, file: u32, line: u32) -> [Option<u32>; 2] {

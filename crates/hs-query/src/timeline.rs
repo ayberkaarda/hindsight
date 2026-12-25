@@ -1,7 +1,7 @@
 //! The position in a recording and the states kept around it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use hs_record::{Recording, Replay, ReplayError};
 
@@ -24,18 +24,46 @@ pub enum QueryError {
     Replay(#[from] ReplayError),
 }
 
-/// Ends a query from another thread.
+/// Ends a query from another thread, and tells how far it is.
 #[derive(Debug, Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(Arc<Control>);
+
+#[derive(Debug, Default)]
+struct Control {
+    cancelled: AtomicBool,
+    done: AtomicUsize,
+    total: AtomicUsize,
+}
 
 impl Cancel {
     /// The query ends soon with [`QueryError::Cancelled`].
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.cancelled.store(true, Ordering::Relaxed);
     }
 
-    pub(crate) fn check(&self) -> Result<(), QueryError> {
-        if self.0.load(Ordering::Relaxed) { Err(QueryError::Cancelled) } else { Ok(()) }
+    /// Segments that the current search has finished, and all it may have to
+    /// look at. One question can lead to several searches.
+    #[must_use]
+    pub fn progress(&self) -> (usize, usize) {
+        (self.0.done.load(Ordering::Relaxed), self.0.total.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn expect(&self, total: usize) {
+        self.0.done.store(0, Ordering::Relaxed);
+        self.0.total.store(total, Ordering::Relaxed);
+    }
+
+    pub(crate) fn advance(&self) {
+        self.0.done.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Fails after [`Self::cancel`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueryError::Cancelled`].
+    pub fn check(&self) -> Result<(), QueryError> {
+        if self.0.cancelled.load(Ordering::Relaxed) { Err(QueryError::Cancelled) } else { Ok(()) }
     }
 }
 
