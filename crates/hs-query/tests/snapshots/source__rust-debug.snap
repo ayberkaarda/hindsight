@@ -1,0 +1,61 @@
+---
+source: crates/hs-query/tests/source.rs
+expression: plain.text
+---
+stop 1
+  shapes::checkpoint shapes.rs:33
+    parameter number: u32 = <the function has not stored it yet>
+  shapes::numbers shapes.rs:42
+    parameter small: i8 = -5
+    parameter large: u64 = 1099511627776
+    parameter ratio: f32 = 0.5
+    parameter yes: bool = true
+    parameter letter: char = 'ş'
+    sum: i64 = 1099511627771
+    wide: i128 = -170141183460469231731687303715
+    nothing: () = ()
+  shapes::main shapes.rs:86
+stop 2
+  shapes::checkpoint shapes.rs:33
+    parameter number: u32 = <the function has not stored it yet>
+  shapes::collections shapes.rs:57
+    parameter words: &[&str] = ["alpha", "beta"]
+    parameter count: usize = 4
+    grid: [[u16; 3]; 2] = [[0, 0, 0], [0, 0, 65535]]
+    list: Vec<u32> = [1, 4, 9, 16]
+    text: String = "gözlem"
+    pair: (u8, &str) = (3, "three")
+    some: Option<u32> = Some(41)
+    none: Option<u32> = None
+    result: Result<u8, alloc::string::String> = Err("no number")
+  shapes::main shapes.rs:88
+    first: i64 = 1099511627771
+    words: [&str; 2] = ["alpha", "beta"]
+stop 3
+  shapes::checkpoint shapes.rs:33
+    parameter number: u32 = <the function has not stored it yet>
+  shapes::area_of shapes.rs:78
+    parameter shape: &shapes::Shape = @ -> Circle{radius: 1.5}
+    radius: &f64 = @ -> 1.5
+    square: f64 = 2.25
+  shapes::structures shapes.rs:66
+    parameter drawing: &shapes::Drawing = @ -> {title: "house", corner: {x: -3, y: 9}, shapes: [Empty, Circle{radius: 1.5}, Label("door", 2)], color: Green, parent: Some(@ -> {x: 1, y: 2})}
+    area: f64 = 0.0
+    iter: Iter<shapes::Shape> = {ptr: {pointer: @ -> Label("door", 2)}, end_or_len: @ -> Label(<outside of the memory>, 19), _marker: ()}
+    shape: &shapes::Shape = @ -> Circle{radius: 1.5}
+  shapes::main shapes.rs:96
+    first: i64 = 1099511627771
+    words: [&str; 2] = ["alpha", "beta"]
+    second: usize = 4
+    drawing: Drawing = {title: "house", corner: {x: -3, y: 9}, shapes: [Empty, Circle{radius: 1.5}, Label("door", 2)], color: Green, parent: Some(@ -> {x: 1, y: 2})}
+stop 4
+  shapes::checkpoint shapes.rs:33
+    parameter number: u32 = <the function has not stored it yet>
+  shapes::structures shapes.rs:68
+    parameter drawing: &shapes::Drawing = @ -> {title: "house", corner: {x: -3, y: 9}, shapes: [Empty, Circle{radius: 1.5}, Label("door", 2)], color: Green, parent: Some(@ -> {x: 1, y: 2})}
+    area: f64 = 14.75
+  shapes::main shapes.rs:96
+    first: i64 = 1099511627771
+    words: [&str; 2] = ["alpha", "beta"]
+    second: usize = 4
+    drawing: Drawing = {title: "house", corner: {x: -3, y: 9}, shapes: [Empty, Circle{radius: 1.5}, Label("door", 2)], color: Green, parent: Some(@ -> {x: 1, y: 2})}

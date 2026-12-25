@@ -1,0 +1,59 @@
+---
+source: crates/hs-query/tests/source.rs
+expression: optimised.text
+---
+stop 1
+  shapes::checkpoint shapes.rs:33
+    parameter number: u32 = 1
+  shapes::numbers shapes.rs:42
+    parameter small: i8 = <optimised out>
+    parameter large: u64 = 1099511627776
+    parameter ratio: f32 = 0.5
+    parameter yes: bool = <optimised out>
+    parameter letter: char = 'ş'
+    sum: i64 = <optimised out>
+    wide: i128 = -170141183460469231731687303715 (the compiler kept only this constant)
+    nothing: () = ()
+  shapes::main shapes.rs:86
+stop 2
+  shapes::checkpoint shapes.rs:33
+    parameter number: u32 = 2
+  shapes::collections shapes.rs:57
+    parameter words: &[&str] = ["alpha", "beta"]
+    parameter count: usize = <optimised out>
+    grid: [[u16; 3]; 2] = [[0, 0, 0], [0, 0, 65535]]
+    list: Vec<u32> = [1, 4, 9, 16]
+    text: String = "gözlem"
+    pair: (u8, &str) = (3, "three")
+    some: Option<u32> = Some(41)
+    none: Option<u32> = None
+    result: Result<u8, alloc::string::String> = Err("no number")
+  shapes::main shapes.rs:88
+    first: i64 = <optimised out>
+    words: [&str; 2] = ["alpha", "beta"]
+stop 3
+  shapes::checkpoint shapes.rs:33
+    parameter number: u32 = 4
+  shapes::area_of shapes.rs:78 (inlined)
+    square: f64 = <optimised out>
+  shapes::structures shapes.rs:66
+    parameter drawing: &shapes::Drawing = <optimised out>
+    area: f64 = <optimised out>
+    iter: Iter<shapes::Shape> = {ptr: <optimised out>, end_or_len: <optimised out>, _marker: ()}
+    shape: &shapes::Shape = <optimised out>
+  shapes::main shapes.rs:96
+    first: i64 = <optimised out>
+    words: [&str; 2] = ["alpha", "beta"]
+    second: usize = <optimised out>
+    drawing: Drawing = {title: "house", corner: {x: -3, y: 9}, shapes: [Empty, Circle{radius: 1.5}, Label("door", 2)], color: Green, parent: Some(@ -> {x: 1, y: 2})}
+stop 4
+  shapes::checkpoint shapes.rs:33
+    parameter number: u32 = 3
+  shapes::structures shapes.rs:68
+    parameter drawing: &shapes::Drawing = <optimised out>
+    area: f64 = <optimised out>
+  shapes::main shapes.rs:96
+    first: i64 = <optimised out>
+    words: [&str; 2] = ["alpha", "beta"]
+    second: usize = <optimised out>
+    drawing: Drawing = {title: "house", corner: {x: -3, y: 9}, shapes: [Empty, Circle{radius: 1.5}, Label("door", 2)], color: Green, parent: Some(@ -> {x: 1, y: 2})}

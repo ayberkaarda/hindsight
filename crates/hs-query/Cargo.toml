@@ -10,11 +10,13 @@ publish.workspace = true
 
 [dependencies]
 hs-record.workspace = true
+hs-symbols.workspace = true
 hs-vm.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 hs-wasi.workspace = true
+insta.workspace = true
 tempfile.workspace = true
 wat.workspace = true
 

@@ -4,6 +4,7 @@
 //! search, and skips those in which nothing can be found. Each of the others
 //! is replayed from the snapshot before it, a few at the same time.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -47,6 +48,25 @@ impl Timeline<'_> {
         };
         let order = (0..count).rev();
         search(recording, watch, order, Direction::Backward, (0, before), cancel)
+    }
+
+    /// Whether the call of a function was left between two ticks. `frame` is its
+    /// position in the list of called functions; 0 is the outermost one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::last`].
+    pub fn is_left(&self, frame: u32, ticks: Range<u64>, cancel: &Cancel) -> Result<bool, QueryError> {
+        let recording = self.recording();
+        check_range(recording, ticks.end)?;
+        if ticks.is_empty() {
+            return Ok(false);
+        }
+        let segment = |tick| recording.segment_at(tick).unwrap_or(recording.len());
+        let order = segment(ticks.start)..(segment(ticks.end - 1) + 1).min(recording.len());
+        let range = (ticks.start, ticks.end);
+        let answer = search(recording, &Watch::Depth(frame), order, Direction::Forward, range, cancel)?;
+        Ok(answer.tick.is_some())
     }
 
     /// The first instruction at tick `from` or later that fulfils the
