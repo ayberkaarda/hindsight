@@ -16,3 +16,5 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-25 | A program must have `_start`. Libraries cannot be recorded. | One way to start keeps the clock and the file simple. |
 | 2026-12-25 | Tables, globals and the used stack are stored completely in each snapshot. | They are small in compiled programs; only memory needs tracking of changes. |
 | 2026-12-25 | One read or write moves at most 16 MiB. | The recorder keeps every byte, and WASI allows shorter results. |
+| 2026-12-25 | A recording is not written into a directory that the program may change. | The program could damage its own recording. |
+| 2026-12-25 | Tables can have one million entries together, not ten. | A damaged file could otherwise ask for gigabytes. Compiled programs use a few thousand. |
