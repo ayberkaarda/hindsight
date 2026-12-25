@@ -1,0 +1,22 @@
+[package]
+name = "hs-wasi"
+description = "WASI preview 1 functions for recorded programs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+hs-record.workspace = true
+hs-vm.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wat.workspace = true
+
+[lints]
+workspace = true
