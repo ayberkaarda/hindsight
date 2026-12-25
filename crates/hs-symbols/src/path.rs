@@ -1,12 +1,12 @@
 //! Names a part of a variable: `drawing.corner.x`, `account->next`,
 //! `list[3]`, `*pointer`.
 
-use gimli::constants as dw;
+use gimli::{AttributeValue, constants as dw};
 
 use crate::index::{Entry, Symbols};
 use crate::locate::{Machine, Missing, Storage};
-use crate::scope::{Frame, Variable};
-use crate::value::Budget;
+use crate::scope::{Found, Frame, Variable};
+use crate::value::{Budget, Value};
 
 /// A path that leads to nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -53,6 +53,16 @@ struct Here {
     ty: Entry,
     storage: Storage,
     offset: u64,
+    /// Number of dimensions of the array that are chosen already
+    chosen: usize,
+    /// First bit and number of bits of a bit field
+    bits: Option<(u64, u64)>,
+}
+
+impl Here {
+    fn new(ty: Entry, storage: Storage, offset: u64) -> Self {
+        Self { ty, storage, offset, chosen: 0, bits: None }
+    }
 }
 
 const MOST_STEPS: usize = 100;
@@ -75,41 +85,71 @@ impl Symbols {
         let mut parameter = false;
         let mut found = None;
         if let Some(frame) = frame {
-            // The innermost block comes last.
-            if let Some(one) =
-                self.find_variables(address, frame, machine).into_iter().rfind(|one| one.name == name)
-            {
+            // The innermost block comes last. A variable that is declared later
+            // does not hide the one outside.
+            let mut all = self.find_variables(address, frame, machine);
+            all.retain(|one| one.name == name);
+            let place = all.iter().rposition(Found::is_declared).or(all.len().checked_sub(1));
+            if let Some(one) = place.map(|place| all.swap_remove(place)) {
                 (doubt, parameter) = (one.doubt, one.parameter);
                 found = one.ty.map(|ty| (ty, one.storage));
             }
         }
-        if found.is_none() {
-            // A variable of the same source file is meant first.
-            let unit = frame.map(|frame| frame.entry.unit);
-            let mut globals = self.globals.iter().filter(|(global, _)| *global == name);
-            let same = globals.clone().find(|(_, entry)| Some(entry.unit) == unit);
-            if let Some((_, entry)) = same.or_else(|| globals.next())
-                && let Some((ty, die)) = self.type_of(*entry).zip(self.die(*entry))
-            {
-                found = Some((ty, self.storage(*entry, &die, None, machine).0));
-            }
+        if found.is_none()
+            && let Some(entry) = self.global(&name, frame)
+            && let Some((ty, die)) = self.type_of(entry).zip(self.die(entry))
+        {
+            found = Some((ty, self.storage(entry, &die, None, None, machine).0));
         }
         let Some((ty, storage)) = found else { return Err(PathError::Unknown(name)) };
-        let mut here = Here { ty, storage, offset: 0 };
+        let mut here = Here::new(ty, storage, 0);
         for step in &steps {
             here = self.step(here, step, machine)?;
         }
-        let place = self.size(here.ty).filter(|size| *size > 0);
+        let budget = &mut Budget::default();
+        let dimensions = self.dimensions(self.plain(here.ty)).filter(|_| here.chosen > 0);
+        let (value, size, ty) = if let Some((first, count)) = here.bits {
+            let value = self.bits(here.ty, (first, count), &here.storage, here.offset, machine);
+            (value.unwrap_or_else(Value::Missing), Some((first + count).div_ceil(8)), self.type_name(here.ty))
+        } else if let Some((item, lengths)) = dimensions {
+            let left = &lengths[here.chosen..];
+            let value = self.array(item, left, &here.storage, here.offset, machine, budget, 0);
+            let size = left.iter().try_fold(self.size(item).unwrap_or(0), |all, one| all.checked_mul(*one));
+            let shown: String = left.iter().map(|length| format!("[{length}]")).collect();
+            (value.unwrap_or_else(Value::Missing), size, format!("{}{shown}", self.type_name(item)))
+        } else {
+            let value = self.value(here.ty, &here.storage, here.offset, machine, budget);
+            (value, self.size(here.ty), self.type_name(here.ty))
+        };
+        let place = size.filter(|size| *size > 0).and_then(|size| here.storage.place(here.offset, size));
         Ok(Variable {
             name: path.to_owned(),
-            ty: self.type_name(here.ty),
+            ty,
             parameter: parameter && steps.is_empty(),
             hidden: false,
-            value: self.value(here.ty, &here.storage, here.offset, machine, &mut Budget::default()),
+            value,
             doubt,
-            of_call: here.storage.of_call,
-            place: place.and_then(|size| here.storage.place(here.offset, size)),
+            place,
+            shared: here.bits.is_some(),
+            owner: here.storage.owner,
+            listed: here.storage.listed,
+            valid: here.storage.valid,
         })
+    }
+
+    /// The variable outside of functions that a name means in a function. One
+    /// of another source file must be visible there.
+    fn global(&self, name: &str, frame: Option<&Frame>) -> Option<Entry> {
+        let all: Vec<_> = self.globals.iter().filter(|(global, _)| global == name).collect();
+        let unit = frame.map(|frame| frame.entry.unit);
+        let visible = |entry: Entry| {
+            matches!(self.inherited(entry, dw::DW_AT_external), Some((_, AttributeValue::Flag(true))))
+        };
+        let same = all.iter().find(|(_, entry)| Some(entry.unit) == unit);
+        let other = same.or_else(|| all.iter().find(|(_, entry)| visible(*entry)));
+        // The compiler spreads one source file of Rust over several units.
+        let only = || all.first().filter(|(_, entry)| all.len() == 1 && self.is_rust(*entry));
+        other.or_else(only).map(|(_, entry)| *entry)
     }
 
     fn step(&self, here: Here, step: &Step, machine: &dyn Machine) -> Result<Here, PathError> {
@@ -138,11 +178,8 @@ impl Symbols {
                 let field = field
                     .ok_or_else(|| PathError::Field { ty: self.type_name(here.ty), name: name.clone() })?;
                 let offset = field.offset.and_then(|offset| offset.checked_add(start));
-                Ok(Here {
-                    ty: field.ty,
-                    offset: offset.ok_or_else(|| missing(Missing::Unsupported))?,
-                    storage: here.storage.clone(),
-                })
+                let offset = offset.ok_or_else(|| missing(Missing::Unsupported))?;
+                Ok(Here { bits: field.bits, ..Here::new(field.ty, here.storage.clone(), offset) })
             }
             Step::Item(index) => {
                 let plain = self.plain(here.ty);
@@ -157,17 +194,24 @@ impl Symbols {
                     if *index >= length {
                         return Err(PathError::Index(length));
                     }
-                    return Ok(Here { ty: item, storage: Storage::memory(at(item, address)?), offset: 0 });
+                    return Ok(Here::new(item, Storage::memory(at(item, address)?), 0));
                 }
-                if let Some((item, length)) = self.items(plain) {
-                    if *index >= length {
-                        return Err(PathError::Index(length));
+                if let Some((item, lengths)) = self.dimensions(plain) {
+                    let left = &lengths[here.chosen.min(lengths.len())..];
+                    let Some((length, inner)) = left.split_first() else {
+                        return Err(PathError::Type(self.type_name(here.ty)));
+                    };
+                    if index >= length {
+                        return Err(PathError::Index(*length));
                     }
-                    return Ok(Here {
-                        ty: item,
-                        offset: at(item, here.offset)?,
-                        storage: here.storage.clone(),
-                    });
+                    let step = inner.iter().try_fold(*index, |all, length| all.checked_mul(*length));
+                    let size = self.size(item).ok_or_else(|| missing(Missing::Unsupported))?;
+                    let start = step.and_then(|step| step.checked_mul(size)?.checked_add(here.offset));
+                    let next = Here::new(item, here.storage.clone(), start.ok_or_else(far)?);
+                    if inner.is_empty() {
+                        return Ok(next);
+                    }
+                    return Ok(Here { ty: here.ty, chosen: here.chosen + 1, ..next });
                 }
                 // A pointer to the first of several items, as in C
                 match self.target(&here, machine)? {
@@ -189,13 +233,23 @@ impl Symbols {
             tag,
             Some(dw::DW_TAG_pointer_type | dw::DW_TAG_reference_type | dw::DW_TAG_rvalue_reference_type)
         ) {
-            return Ok(None);
+            // A pointer of Rust to a structure that ends with a slice
+            let fields = if self.is_rust(plain) { self.fields(plain) } else { Vec::new() };
+            return match &fields[..] {
+                [data, length] if data.name == "data_ptr" && length.name == "length" => {
+                    let start = data.offset.and_then(|offset| offset.checked_add(here.offset));
+                    start.map_or(Ok(None), |start| {
+                        self.target(&Here::new(data.ty, here.storage.clone(), start), machine)
+                    })
+                }
+                _ => Ok(None),
+            };
         }
         let missing = |reason| PathError::Missing { part: self.type_name(here.ty), reason };
         let bytes = here.storage.read(machine, here.offset, 4).map_err(missing)?;
         let address = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         let ty = self.type_of(plain).ok_or_else(|| missing(Missing::Unsupported))?;
-        Ok(Some(Here { ty, storage: Storage::memory(u64::from(address)), offset: 0 }))
+        Ok(Some(Here::new(ty, Storage::memory(u64::from(address)), 0)))
     }
 }
 

@@ -14,7 +14,7 @@ mod scope;
 mod value;
 
 pub use index::{Line, SymbolError, Symbols};
-pub use locate::{Doubt, Machine, Missing, Place, Written};
+pub use locate::{Doubt, Machine, Missing, Owner, Place, Written};
 pub use path::PathError;
 pub use scope::{Frame, Variable};
 pub use value::Value;

@@ -1,11 +1,11 @@
 //! Functions and variables at an address.
 
-use std::cmp::Ordering;
+use std::ops::Range;
 
 use gimli::constants as dw;
 
-use crate::index::{Entry, Line, Symbols};
-use crate::locate::{Doubt, Machine, Missing, Place, Scope, Storage};
+use crate::index::{Entry, Line, MOST_RANGES, Symbols};
+use crate::locate::{Doubt, Machine, Missing, Owner, Place, Scope, Storage};
 use crate::value::{Budget, Value};
 
 /// A function at an address. An inlined function is a frame of its own.
@@ -38,9 +38,16 @@ pub struct Variable {
     pub doubt: Option<Doubt>,
     /// Where all of its bytes are, if they are in one place
     pub place: Option<Place>,
-    /// Whether the place belongs to the call of the function and to something
-    /// else before and after it
-    pub of_call: bool,
+    /// Whether the place also holds other fields, as with bit fields
+    pub shared: bool,
+    /// How long the place belongs to the variable
+    pub owner: Owner,
+    /// Addresses of the code in which the variable has this place, if it is
+    /// known
+    pub valid: Option<Range<u32>>,
+    /// Whether the debug information lists several places, each with its own
+    /// addresses
+    pub listed: bool,
 }
 
 /// A variable that has not been read.
@@ -51,6 +58,12 @@ pub(crate) struct Found {
     pub ty: Option<Entry>,
     pub storage: Storage,
     pub doubt: Option<Doubt>,
+}
+
+impl Found {
+    pub fn is_declared(&self) -> bool {
+        !self.storage.is_missing(Missing::NotDeclared)
+    }
 }
 
 /// No function has so many variables.
@@ -69,6 +82,7 @@ impl Symbols {
         let unit = &self.units[function.unit];
         if let Ok(mut entries) = unit.entries_at_offset(function.offset) {
             let mut depths = Vec::new();
+            let mut effort = MOST_RANGES;
             while let Ok(Some(die)) = entries.next_dfs() {
                 let Some(start) = depths.first().copied() else {
                     depths.push(die.depth());
@@ -77,10 +91,15 @@ impl Symbols {
                 if die.depth() <= start || chain.len() >= MOST_FRAMES {
                     break;
                 }
-                if die.tag() == dw::DW_TAG_inlined_subroutine
-                    && depths.last().is_some_and(|last| die.depth() > *last)
-                    && self.contains(function.unit, die, address)
+                if die.tag() != dw::DW_TAG_inlined_subroutine
+                    || depths.last().is_some_and(|last| die.depth() <= *last)
                 {
+                    continue;
+                }
+                let Some(inside) = self.contains(function.unit, die, address, &mut effort) else {
+                    return Vec::new();
+                };
+                if inside {
                     depths.push(die.depth());
                     chain.push(Entry { unit: function.unit, offset: die.offset() });
                     let number = |name| die.attr_value(name).and_then(|value| value.udata_value());
@@ -128,7 +147,8 @@ impl Symbols {
             .iter()
             .enumerate()
             .map(|(index, one)| {
-                let hidden = found[index + 1..].iter().any(|later| later.name == one.name);
+                let hidden =
+                    found[index + 1..].iter().any(|later| later.name == one.name && later.is_declared());
                 let (ty, size) =
                     one.ty.map_or(("?".to_owned(), None), |ty| (self.type_name(ty), self.size(ty)));
                 let value = match one.ty {
@@ -149,7 +169,10 @@ impl Symbols {
                     value,
                     doubt: one.doubt,
                     place,
-                    of_call: one.storage.of_call,
+                    shared: false,
+                    owner: one.storage.owner,
+                    valid: one.storage.valid.clone(),
+                    listed: one.storage.listed,
                 }
             })
             .collect()
@@ -160,9 +183,11 @@ impl Symbols {
         let mut all = Vec::new();
         let unit = frame.entry.unit;
         let Some(function) = self.function(address) else { return all };
+        let (rust, whole) = (self.is_rust(function), self.bounds(function));
         let mut blocks = vec![(isize::MIN, self.bounds(frame.entry))];
         let Ok(mut entries) = self.units[unit].entries_at_offset(frame.entry.offset) else { return all };
         let mut start = None;
+        let mut effort = MOST_RANGES;
         // Everything below this depth belongs to something else.
         let mut skip: Option<isize> = None;
         while let Ok(Some(die)) = entries.next_dfs() {
@@ -188,17 +213,22 @@ impl Symbols {
                     let parameter = die.tag() == dw::DW_TAG_formal_parameter;
                     let scope = blocks.last().and_then(|(_, range)| range.clone()).map(|range| Scope {
                         function,
-                        range,
                         parameter: parameter && !frame.inlined,
                         address,
-                        declared: self.declared(entry, frame.line).filter(|_| !parameter),
+                        declared_later: !rust && !parameter && self.is_declared_later(entry, frame.line),
+                        // The blocks of Rust begin after the first value.
+                        set_in: whole.clone().filter(|_| rust).unwrap_or_else(|| range.clone()),
+                        range,
                     });
-                    let (storage, doubt) = self.storage(entry, die, scope.as_ref(), machine);
-                    all.push(Found { name, parameter, ty: self.type_of(entry), storage, doubt });
+                    let ty = self.type_of(entry);
+                    let size = ty.and_then(|ty| self.size(ty));
+                    let (storage, doubt) = self.storage(entry, die, size, scope.as_ref(), machine);
+                    all.push(Found { name, parameter, ty, storage, doubt });
                     skip = Some(depth);
                 }
                 dw::DW_TAG_lexical_block => {
-                    if self.contains(unit, die, address) {
+                    let Some(inside) = self.contains(unit, die, address, &mut effort) else { return all };
+                    if inside {
                         blocks.push((depth, self.bounds(Entry { unit, offset: die.offset() })));
                     } else {
                         skip = Some(depth);
@@ -210,19 +240,14 @@ impl Symbols {
         all
     }
 
-    /// Compares the line of a declaration with the current one. Without
+    /// Whether the declaration is behind the current line. Without
     /// optimisation a variable of C has a place in the whole block, also
-    /// before its declaration, where the place holds an old value. The blocks
-    /// of Rust begin after it.
-    fn declared(&self, entry: Entry, now: Option<Line>) -> Option<Ordering> {
-        if self.is_rust(entry) {
-            return None;
-        }
-        let (unit, file) = self.inherited(entry, dw::DW_AT_decl_file)?;
-        let file = self.attribute_file(unit, &file)?;
-        let line = self.inherited(entry, dw::DW_AT_decl_line)?.1.udata_value()?;
-        let now = now.filter(|now| now.file == file)?;
-        Some(line.cmp(&u64::from(now.line)))
+    /// before its declaration, where another one of the same name can be meant.
+    fn is_declared_later(&self, entry: Entry, now: Option<Line>) -> bool {
+        let file = self.inherited(entry, dw::DW_AT_decl_file);
+        let file = file.and_then(|(unit, file)| self.attribute_file(unit, &file));
+        let line = self.inherited(entry, dw::DW_AT_decl_line).and_then(|(_, line)| line.udata_value());
+        now.zip(line).is_some_and(|(now, line)| Some(now.file) == file && line > u64::from(now.line))
     }
 
     pub(crate) fn type_of(&self, entry: Entry) -> Option<Entry> {

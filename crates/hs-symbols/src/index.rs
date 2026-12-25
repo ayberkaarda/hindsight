@@ -103,8 +103,11 @@ impl Room {
 
 /// Longest name that is kept, in bytes.
 const LONGEST_NAME: usize = 4_000;
-/// Most address ranges of inlined calls in one function.
-const MOST_CALLS: usize = 1_000_000;
+/// Most address ranges that are read to answer one question. Many entries can
+/// share one long list. Without the limit a small file could take minutes; with
+/// it such a function has no debug information.
+pub(crate) const MOST_RANGES: usize = 2_000_000;
+const MOST_RANGES_OF_ONE: usize = 100_000;
 
 impl Symbols {
     /// Reads the debug information of a module, or returns nothing if it has
@@ -121,7 +124,11 @@ impl Symbols {
                 Payload::CustomSection(section) if section.name().starts_with(".debug_") => {
                     sections.insert(section.name(), section.data());
                 }
-                Payload::CodeSectionStart { size, .. } => code = size,
+                // `size` does not contain the number of functions, but addresses
+                // are counted from there.
+                Payload::CodeSectionStart { unchecked_range: range, .. } => {
+                    code = u32::try_from(range.end - range.start).unwrap_or(u32::MAX);
+                }
                 _ => {}
             }
         }
@@ -214,7 +221,9 @@ impl Symbols {
         let Some((function, entry)) = self.function_around(address) else { return Vec::new() };
         let frames = self.frames(address);
         let outer = frames.iter().skip_while(|one| one.entry != frame.entry).map(|one| one.entry);
-        let skipped = self.other_calls(*entry, &outer.collect::<Vec<_>>());
+        let Some(skipped) = self.other_calls(*entry, &outer.collect::<Vec<_>>()) else {
+            return Vec::new();
+        };
         let from = self.rows.partition_point(|row| row.address < function.start);
         let to = self.rows.partition_point(|row| row.address < function.end);
         // Inlined calls overlap only if one contains the other.
@@ -227,12 +236,13 @@ impl Symbols {
     }
 
     /// Ranges of the calls that were inlined into a function, without those in
-    /// `kept`. Ascending and without overlap.
-    fn other_calls(&self, function: Entry, kept: &[Entry]) -> Vec<Range<u32>> {
+    /// `kept`. Ascending and without overlap. Nothing if there are too many.
+    fn other_calls(&self, function: Entry, kept: &[Entry]) -> Option<Vec<Range<u32>>> {
         let unit = &self.units[function.unit];
         let mut all: Vec<Range<u32>> = Vec::new();
-        let Ok(mut entries) = unit.entries_at_offset(function.offset) else { return all };
+        let mut entries = unit.entries_at_offset(function.offset).ok()?;
         let mut start = None;
+        let mut effort = MOST_RANGES;
         while let Ok(Some(die)) = entries.next_dfs() {
             let start = *start.get_or_insert(die.depth());
             if die.depth() <= start && die.offset() != function.offset {
@@ -244,9 +254,7 @@ impl Symbols {
             }
             let Ok(mut ranges) = self.dwarf.die_ranges(unit, die) else { continue };
             while let Ok(Some(range)) = ranges.next() {
-                if all.len() >= MOST_CALLS {
-                    break;
-                }
+                effort = effort.checked_sub(1)?;
                 if let (Ok(start), Ok(end)) = (u32::try_from(range.begin), u32::try_from(range.end))
                     && start < end
                 {
@@ -262,7 +270,7 @@ impl Symbols {
                 _ => joined.push(range),
             }
         }
-        joined
+        Some(joined)
     }
 
     /// The stretches of code that belong to one line, without the rows that
@@ -351,16 +359,18 @@ impl Symbols {
         self.string(unit, value)
     }
 
-    /// Whether the code of an entry contains an address.
-    pub(crate) fn contains(&self, unit: usize, die: &Die, address: u32) -> bool {
+    /// Whether the code of an entry contains an address. Nothing if `effort`,
+    /// the number of ranges that may still be read, is used up.
+    pub(crate) fn contains(&self, unit: usize, die: &Die, address: u32, effort: &mut usize) -> Option<bool> {
         let unit = &self.units[unit];
-        let Ok(mut ranges) = self.dwarf.die_ranges(unit, die) else { return false };
+        let Ok(mut ranges) = self.dwarf.die_ranges(unit, die) else { return Some(false) };
         while let Ok(Some(range)) = ranges.next() {
+            *effort = effort.checked_sub(1)?;
             if (range.begin..range.end).contains(&u64::from(address)) {
-                return true;
+                return Some(true);
             }
         }
-        false
+        Some(false)
     }
 
     /// First and last address of the code of an entry.
@@ -368,7 +378,9 @@ impl Symbols {
         let die = self.die(entry)?;
         let mut ranges = self.dwarf.die_ranges(self.units.get(entry.unit)?, &die).ok()?;
         let mut all: Option<Range<u64>> = None;
+        let mut effort = MOST_RANGES_OF_ONE;
         while let Ok(Some(range)) = ranges.next() {
+            effort = effort.checked_sub(1)?;
             let old = all.unwrap_or(range.begin..range.end);
             all = Some(old.start.min(range.begin)..old.end.max(range.end));
         }
@@ -378,18 +390,21 @@ impl Symbols {
 
     fn read_lines(
         &mut self,
-        unit: usize,
+        index: usize,
         code: u32,
         numbers: &mut HashMap<String, u32>,
         room: &mut Room,
     ) -> Result<(), SymbolError> {
-        let unit = &self.units[unit];
+        let unit = &self.units[index];
         let Some(program) = unit.line_program.clone() else {
             self.unit_files.push(Vec::new());
             return Ok(());
         };
         let text = |value| text(&self.dwarf, unit, value);
         let header = program.header();
+        // The header is in memory while the unit is read.
+        let entries = header.file_names().len() + header.include_directories().len();
+        room.take(entries * size_of::<gimli::FileEntry<Reader>>())?;
         let base = unit.comp_dir.as_ref().map(|name| String::from_utf8_lossy(name.bytes()).into_owned());
         let mut files = Vec::new();
         // Before version 5 the files are counted from 1.
@@ -442,6 +457,8 @@ impl Symbols {
         }
         self.rows.truncate(first);
         self.unit_files.push(files);
+        // Everything needed is in the index now.
+        self.units[index].line_program = None;
         Ok(())
     }
 
@@ -508,11 +525,25 @@ fn table_length(section: &gimli::DebugAbbrev<Reader>, offset: usize) -> Result<u
     Ok(start - input.len())
 }
 
-/// Puts a name into a folder. Both can be paths of another system.
+/// Puts a name into a folder. Both can be paths of another system. The same
+/// file has the same path in all units, so detours like `lib/../` are removed.
 fn join(folder: &str, name: &str) -> String {
-    let name = name.strip_prefix("./").or_else(|| name.strip_prefix(".\\")).unwrap_or(name);
     let absolute = name.starts_with(['/', '\\']) || name.get(1..2) == Some(":") || name.contains("://");
-    if absolute || matches!(folder, "" | ".") { name.to_owned() } else { format!("{folder}/{name}") }
+    let path = if absolute || folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
+    let (scheme, path) = match path.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest.to_owned()),
+        None => (String::new(), path),
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for (index, part) in path.split(['/', '\\']).enumerate() {
+        match part {
+            "." => {}
+            "" if index > 0 => {}
+            ".." if !matches!(parts.last(), None | Some(&("" | ".."))) => _ = parts.pop(),
+            _ => parts.push(part),
+        }
+    }
+    format!("{scheme}{}", parts.join("/"))
 }
 
 #[cfg(test)]
@@ -527,7 +558,11 @@ mod tests {
             (".", ".\\a.c", "a.c"),
             ("", "a.c", "a.c"),
             ("/src", "/other/a.c", "/other/a.c"),
-            ("/src", "C:\\a.c", "C:\\a.c"),
+            ("/src", "C:\\a.c", "C:/a.c"),
+            ("lib\\..", "util.h", "util.h"),
+            ("/src/lib", "../a/./b.c", "/src/a/b.c"),
+            ("", "../../a.c", "../../a.c"),
+            ("/", "../a.c", "/../a.c"),
             ("/src", "sdk://a.c", "sdk://a.c"),
             ("/src", "ş", "/src/ş"),
         ] {

@@ -1,6 +1,5 @@
 //! Finds where a variable is stored.
 
-use std::cmp::Ordering;
 use std::ops::Range;
 
 use gimli::{
@@ -20,6 +19,12 @@ pub trait Machine {
     /// Whether the function writes a local on its way from the start of an
     /// address range to the current instruction, without leaving the range
     fn written(&self, local: u32, range: Range<u32>) -> Written;
+    /// The same for bytes of the memory. They are counted from the address in
+    /// the local `base`, which is the frame of the function. Taking the address
+    /// of one of them counts as a write.
+    fn stored(&self, base: u32, bytes: Range<i64>, range: Range<u32>) -> Written;
+    /// Whether a local is a parameter
+    fn is_parameter(&self, local: u32) -> bool;
 }
 
 /// See [`Machine::written`].
@@ -83,9 +88,9 @@ pub enum Doubt {
     /// compilers sometimes keep only the first value of a variable this way.
     #[error("the compiler kept only this constant")]
     Constant,
-    /// The declaration is on the current line.
-    #[error("declared on this line, it may have no value yet")]
-    Declaration,
+    /// The function may not have written it yet.
+    #[error("it may have no value yet")]
+    Unset,
 }
 
 #[derive(Debug, Clone)]
@@ -102,9 +107,24 @@ enum Content {
 pub(crate) struct Storage {
     /// Size of each part; the last one can be open
     parts: Vec<(Option<u64>, Content)>,
-    /// Whether the place belongs to the call of the function. After it the
-    /// same place belongs to something else.
-    pub of_call: bool,
+    pub owner: Owner,
+    /// The code in which the variable has this place
+    pub valid: Option<Range<u32>>,
+    /// Whether this is one entry of a list of places
+    pub listed: bool,
+}
+
+/// How long a place belongs to a variable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// Always, or it is not known
+    Program,
+    /// Up to the end of the call. Before and after it the place belongs to
+    /// something else.
+    Call,
+    /// As with [`Self::Call`], but the caller has written the value before the
+    /// call.
+    Caller,
 }
 
 impl Storage {
@@ -121,7 +141,11 @@ impl Storage {
     }
 
     fn new(content: Content) -> Self {
-        Self { parts: vec![(None, content)], of_call: false }
+        Self { parts: vec![(None, content)], owner: Owner::Program, valid: None, listed: false }
+    }
+
+    pub fn is_missing(&self, reason: Missing) -> bool {
+        matches!(self.parts[..], [(_, Content::Missing(found))] if found == reason)
     }
 
     /// The part at an offset and the offset in it.
@@ -187,10 +211,14 @@ pub(crate) struct Scope {
     /// Whether it is a parameter of the function in the module
     pub parameter: bool,
     pub address: u32,
-    /// Where the declaration is, seen from the current line. Nothing if the
-    /// scopes of the language are exact or it is not known.
-    pub declared: Option<Ordering>,
+    /// Whether the declaration is behind the current line
+    pub declared_later: bool,
+    /// Addresses in which the program gives the variable its value
+    pub set_in: Range<u32>,
 }
+
+/// Most entries of a list of locations that are looked at.
+const MOST_LOCATIONS: usize = 10_000;
 
 /// Most steps of an expression. It can contain loops.
 const MOST_STEPS: u32 = 10_000;
@@ -208,6 +236,7 @@ impl Symbols {
         &self,
         entry: Entry,
         die: &Die,
+        size: Option<u64>,
         scope: Option<&Scope>,
         machine: &dyn Machine,
     ) -> (Storage, Option<Doubt>) {
@@ -236,7 +265,8 @@ impl Symbols {
                     return missing(Missing::Unsupported);
                 };
                 let mut found = None;
-                while let Ok(Some(one)) = list.next() {
+                for _ in 0..MOST_LOCATIONS {
+                    let Ok(Some(one)) = list.next() else { break };
                     let range = u32::try_from(one.range.begin).unwrap_or(u32::MAX)
                         ..u32::try_from(one.range.end).unwrap_or(u32::MAX);
                     if scope.is_some_and(|scope| range.contains(&scope.address)) {
@@ -249,16 +279,32 @@ impl Symbols {
         };
         let Some(expression) = expression else { return missing(Missing::OptimisedOut) };
         // A list of locations is exact.
-        let declared = scope.filter(|_| whole).and_then(|scope| scope.declared);
-        let mut doubt = match declared {
-            Some(Ordering::Greater) => return missing(Missing::NotDeclared),
-            Some(Ordering::Equal) => Some(Doubt::Declaration),
-            _ => None,
-        };
+        if whole && scope.is_some_and(|scope| scope.declared_later) {
+            return missing(Missing::NotDeclared);
+        }
+        let mut doubt = None;
         let mut operations = expression.clone().operations(self.units[entry.unit].encoding());
-        let mut of_call = false;
+        let mut owner = Owner::Program;
+        let mut of_caller = false;
         while let Ok(Some(operation)) = operations.next() {
-            of_call |= matches!(operation, Operation::WasmLocal { .. } | Operation::FrameOffset { .. });
+            match operation {
+                Operation::WasmLocal { index } => {
+                    of_caller |= machine.is_parameter(index);
+                    owner = Owner::Call;
+                }
+                Operation::FrameOffset { offset } => {
+                    // A second operation after the first one reads a pointer.
+                    let pointer = matches!(operations.clone().next(), Ok(Some(Operation::Deref { .. })));
+                    let size = if pointer { Some(4) } else { size };
+                    if let Some(scope) = scope.filter(|_| whole && size != Some(0))
+                        && !self.is_set(offset, size.unwrap_or(1), scope, machine)
+                    {
+                        doubt = Some(Doubt::Unset);
+                    }
+                    owner = Owner::Call;
+                }
+                _ => {}
+            }
             let (Operation::WasmLocal { index }, Some(range)) = (operation, &valid) else { continue };
             match machine.written(index, range.clone()) {
                 Written::Never => {}
@@ -272,8 +318,24 @@ impl Symbols {
         }
         let function = scope.map(|scope| scope.function);
         match self.evaluate(entry.unit, expression, function, machine) {
-            Ok(storage) => (Storage { of_call, ..storage }, doubt),
+            Ok(storage) => {
+                let in_memory = matches!(storage.parts[..], [(_, Content::Memory(_))]);
+                let owner = if of_caller && in_memory { Owner::Caller } else { owner };
+                (Storage { owner, valid, listed: !whole, ..storage }, doubt)
+            }
             Err(reason) => missing(reason),
+        }
+    }
+
+    /// Whether the function has certainly written a variable on its frame.
+    fn is_set(&self, offset: i64, size: u64, scope: &Scope, machine: &dyn Machine) -> bool {
+        let end = i64::try_from(size.max(1)).ok().and_then(|size| offset.checked_add(size));
+        match (self.frame_local(scope.function), end) {
+            (Ok(base), Some(end)) => {
+                machine.stored(base, offset..end, scope.set_in.clone()) == Written::Always
+            }
+            // There is no value in this case.
+            _ => true,
         }
     }
 
@@ -350,34 +412,38 @@ impl Symbols {
             }
             parts.push((size.map(|bits| bits / 8), content));
         }
-        if parts.is_empty() { Err(Missing::OptimisedOut) } else { Ok(Storage { parts, of_call: false }) }
+        if parts.is_empty() {
+            Err(Missing::OptimisedOut)
+        } else {
+            Ok(Storage { parts, owner: Owner::Program, valid: None, listed: false })
+        }
     }
 
     /// The address that the variables of a function on the shadow stack are
     /// counted from.
     fn frame_base(&self, function: Entry, machine: &dyn Machine) -> Result<u64, Missing> {
-        let die = self.die(function).ok_or(Missing::Unsupported)?;
-        let Some(AttributeValue::Exprloc(expression)) = die.attr_value(dw::DW_AT_frame_base) else {
-            return Err(Missing::Unsupported);
-        };
         // The local gets its value in the first instructions of the function.
         // The compilers also name the global stack pointer when they have
         // removed that local. It has another value there.
-        let mut operations = expression.clone().operations(self.units[function.unit].encoding());
-        let Ok(Some(Operation::WasmLocal { index })) = operations.next() else {
-            return Err(Missing::Unsupported);
-        };
+        let index = self.frame_local(function)?;
         let whole = self.bounds(function).ok_or(Missing::Unsupported)?;
         if machine.written(index, whole) != Written::Always {
             return Err(Missing::NotStored);
         }
-        let storage = self.evaluate(function.unit, expression, None, machine)?;
-        match storage.parts.first() {
-            Some((_, Content::Known(bytes, _))) => {
-                let bytes = bytes.first_chunk().ok_or(Missing::Unsupported)?;
-                Ok(u64::from(u32::from_le_bytes(*bytes)))
+        machine.local(index).map(|address| u64::from(address as u32)).ok_or(Missing::Unsupported)
+    }
+
+    /// The local with the address of the frame of a function.
+    fn frame_local(&self, function: Entry) -> Result<u32, Missing> {
+        let die = self.die(function).ok_or(Missing::Unsupported)?;
+        let Some(AttributeValue::Exprloc(expression)) = die.attr_value(dw::DW_AT_frame_base) else {
+            return Err(Missing::Unsupported);
+        };
+        let mut operations = expression.operations(self.units[function.unit].encoding());
+        match [operations.next(), operations.next(), operations.next()] {
+            [Ok(Some(Operation::WasmLocal { index })), Ok(Some(Operation::StackValue)), Ok(None)] => {
+                Ok(index)
             }
-            Some((_, Content::Memory(address))) => Ok(*address),
             _ => Err(Missing::Unsupported),
         }
     }

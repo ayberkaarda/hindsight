@@ -22,8 +22,8 @@ pub enum Value {
     Bool(bool),
     /// A character of Rust
     Char(char),
-    /// A `char` of C
-    Letter(u8),
+    /// A `char` of C and whether it has a sign
+    Letter(u8, bool),
     /// Text
     Text {
         /// The characters that were read
@@ -97,7 +97,7 @@ pub(crate) struct Field {
     /// Nothing if the position is computed at run time
     pub offset: Option<u64>,
     /// First bit and number of bits
-    bits: Option<(u64, u64)>,
+    pub bits: Option<(u64, u64)>,
 }
 
 impl Symbols {
@@ -183,15 +183,12 @@ impl Symbols {
             .collect()
     }
 
-    /// Type and number of the items of an array. An array of arrays counts as
-    /// one long array.
-    pub(crate) fn items(&self, array: Entry) -> Option<(Entry, u64)> {
+    /// The type of the items of an array and the lengths of its dimensions.
+    pub(crate) fn dimensions(&self, array: Entry) -> Option<(Entry, Vec<u64>)> {
         if self.tag(array)? != dw::DW_TAG_array_type {
             return None;
         }
-        let length =
-            self.lengths(array).into_iter().try_fold(1_u64, |all, length| all.checked_mul(length?))?;
-        Some((self.type_of(array)?, length))
+        Some((self.type_of(array)?, self.lengths(array).into_iter().collect::<Option<_>>()?))
     }
 
     /// The name of a type as in the source.
@@ -368,7 +365,9 @@ impl Symbols {
             dw::DW_ATE_UTF if bytes.len() == 4 => {
                 char::from_u32(unsigned as u32).map_or(Value::Unsigned(unsigned), Value::Char)
             }
-            dw::DW_ATE_signed_char | dw::DW_ATE_unsigned_char if self.is_char(ty) => Value::Letter(bytes[0]),
+            dw::DW_ATE_signed_char | dw::DW_ATE_unsigned_char if self.is_char(ty) => {
+                Value::Letter(bytes[0], encoding == dw::DW_ATE_signed_char)
+            }
             dw::DW_ATE_signed | dw::DW_ATE_signed_char => Value::Signed(signed(bytes)),
             dw::DW_ATE_unsigned | dw::DW_ATE_unsigned_char | dw::DW_ATE_UTF => Value::Unsigned(unsigned),
             _ => return Err(Missing::Unsupported),
@@ -384,28 +383,42 @@ impl Symbols {
             && self.name(ty).as_deref() == Some("char")
     }
 
+    /// Whether the numbers of a type have a sign. An enumeration names the type
+    /// behind it, or shows it with a negative number.
+    fn is_signed(&self, ty: Entry) -> bool {
+        let ty = self.plain(ty);
+        let number = match self.type_of(ty) {
+            Some(number) if self.tag(ty) == Some(dw::DW_TAG_enumeration_type) => self.plain(number),
+            _ => ty,
+        };
+        match self.die(number).and_then(|die| die.attr_value(dw::DW_AT_encoding)) {
+            Some(AttributeValue::Encoding(encoding)) => {
+                matches!(encoding, dw::DW_ATE_signed | dw::DW_ATE_signed_char)
+            }
+            _ => self.children(ty).into_iter().any(|(child, _)| {
+                let value = self.die(child).and_then(|die| die.attr_value(dw::DW_AT_const_value));
+                value.and_then(|value| constant(&value, false)).is_some_and(|number| number < 0)
+            }),
+        }
+    }
+
     fn enumerator(&self, ty: Entry, bytes: &[u8]) -> Value {
-        let mut signed_type = false;
+        let has_sign = self.is_signed(ty);
+        let found = if has_sign { signed(bytes) } else { unsigned(bytes) as i128 };
         for (child, tag) in self.children(ty) {
             if tag != dw::DW_TAG_enumerator {
                 continue;
             }
             let value = self.die(child).and_then(|die| die.attr_value(dw::DW_AT_const_value));
-            let number = match value {
-                Some(AttributeValue::Sdata(number)) => i128::from(number),
-                Some(value) => value.udata_value().map_or(0, i128::from),
-                None => continue,
-            };
-            signed_type |= number < 0;
-            if number.to_le_bytes()[..bytes.len()] == *bytes {
-                return Value::Named(self.name(child), number);
+            if value.and_then(|value| constant(&value, has_sign)) == Some(found) {
+                return Value::Named(self.name(child), found);
             }
         }
-        Value::Named(None, if signed_type { signed(bytes) } else { unsigned(bytes) as i128 })
+        Value::Named(None, found)
     }
 
     #[allow(clippy::too_many_arguments, reason = "all are parts of one position in a value")]
-    fn array(
+    pub(crate) fn array(
         &self,
         item: Entry,
         lengths: &[u64],
@@ -472,7 +485,7 @@ impl Symbols {
             }
             let start = field.offset.and_then(|start| offset.checked_add(start)).ok_or(Missing::Unsupported);
             let value = start.and_then(|start| match field.bits {
-                Some(bits) => self.bits(&field, bits, storage, start, machine),
+                Some(bits) => self.bits(field.ty, bits, storage, start, machine),
                 None => self.read(field.ty, storage, start, machine, budget, depth + 1),
             });
             fields.push((field.name, value.unwrap_or_else(Value::Missing)));
@@ -483,9 +496,9 @@ impl Symbols {
         }
     }
 
-    fn bits(
+    pub(crate) fn bits(
         &self,
-        field: &Field,
+        ty: Entry,
         (first, count): (u64, u64),
         storage: &Storage,
         offset: u64,
@@ -496,14 +509,10 @@ impl Symbols {
         }
         let bytes = storage.read(machine, offset, (first + count).div_ceil(8) as usize)?;
         let value = (unsigned(&bytes) >> first) & ((1 << count) - 1);
-        let ty = self.plain(field.ty);
+        let ty = self.plain(ty);
         let size = self.size(ty).filter(|size| (1..=16).contains(size)).ok_or(Missing::Unsupported)?;
         let negative = value >> (count - 1) == 1;
-        let is_signed = matches!(
-            self.die(ty).and_then(|die| die.attr_value(dw::DW_AT_encoding)),
-            Some(AttributeValue::Encoding(dw::DW_ATE_signed | dw::DW_ATE_signed_char))
-        );
-        let wide = if negative && is_signed { value | (u128::MAX << count) } else { value };
+        let wide = if negative && self.is_signed(ty) { value | (u128::MAX << count) } else { value };
         let bytes = &wide.to_le_bytes()[..size as usize];
         if self.tag(ty) == Some(dw::DW_TAG_enumeration_type) {
             return Ok(self.enumerator(ty, bytes));
@@ -533,7 +542,9 @@ impl Symbols {
                 let field = self.field(member).ok_or(Missing::Unsupported)?;
                 let size = self.size(field.ty).filter(|size| *size <= 16).ok_or(Missing::Unsupported)?;
                 let start = field.offset.and_then(|start| start.checked_add(offset));
-                Some(storage.read(machine, start.ok_or(Missing::Unsupported)?, size as usize)?)
+                let bytes = storage.read(machine, start.ok_or(Missing::Unsupported)?, size as usize)?;
+                let has_sign = self.is_signed(field.ty);
+                Some((if has_sign { signed(&bytes) } else { unsigned(&bytes) as i128 }, has_sign))
             }
         };
         let mut other = None;
@@ -542,14 +553,8 @@ impl Symbols {
                 continue;
             }
             let value = self.die(variant).and_then(|die| die.attr_value(dw::DW_AT_discr_value));
-            let wanted: Option<Vec<u8>> = match value {
-                None => None,
-                Some(AttributeValue::Block(bytes)) => Some(bytes.bytes().to_vec()),
-                Some(AttributeValue::Sdata(number)) => Some(i128::from(number).to_le_bytes().to_vec()),
-                Some(value) => value.udata_value().map(|number| u128::from(number).to_le_bytes().to_vec()),
-            };
-            match (&active, wanted) {
-                (Some(active), Some(wanted)) if wanted.get(..active.len()) == Some(active) => {
+            match (active, value) {
+                (Some((active, has_sign)), Some(value)) if constant(&value, has_sign) == Some(active) => {
                     other = Some(variant);
                     break;
                 }
@@ -581,7 +586,7 @@ impl Symbols {
         let list = self.sequence(ty, &name, storage, offset, machine)?;
         Some(list.and_then(|(item, address, length)| {
             let there = Storage::memory(address);
-            if name == "String" || name.ends_with("str") || name.contains("<str") {
+            if name == "String" || slice(&name) == Some("str") {
                 let count = length.min(MOST_TEXT);
                 let bytes = there.read(machine, 0, count as usize)?;
                 return Ok(Value::Text { text: String::from_utf8_lossy(&bytes).into_owned(), length });
@@ -607,8 +612,11 @@ impl Symbols {
             let bytes = storage.read(machine, start, 4)?;
             Ok(unsigned(&bytes) as u64)
         };
-        // `&str`, `&[T]`, `Box<[T]>`
-        if let ([_, _], Some(data), Some(length)) = (&fields[..], at("data_ptr"), at("length")) {
+        // Other pointers with a length, like `Rc<[T]>`, point to a structure
+        // whose last field has the items.
+        if slice(name).is_some()
+            && let ([_, _], Some(data), Some(length)) = (&fields[..], at("data_ptr"), at("length"))
+        {
             let item = self.type_of(self.plain(data.ty))?;
             return Some(number(data, offset).and_then(|data| Ok((item, data, number(length, offset)?))));
         }
@@ -646,10 +654,34 @@ impl Symbols {
     }
 }
 
+/// What a pointer of Rust with a length points to, if it is a slice or text.
+fn slice(name: &str) -> Option<&str> {
+    let target = match name.strip_prefix("alloc::boxed::Box<") {
+        Some(rest) => rest.split_once(", ").map_or(rest, |(target, _)| target).trim_end_matches('>'),
+        None => ["&mut ", "&", "*const ", "*mut "].iter().find_map(|kind| name.strip_prefix(kind))?,
+    };
+    (target == "str" || target.starts_with('[')).then_some(target)
+}
+
 /// The reason if all parts are missing for the same one.
 fn lost<'v>(mut parts: impl Iterator<Item = &'v Value>) -> Option<Missing> {
     let Some(Value::Missing(reason)) = parts.next() else { return None };
     parts.all(|part| *part == Value::Missing(*reason)).then_some(*reason)
+}
+
+/// A number in the debug information. Some compilers write a negative one with
+/// as few bytes as possible and leave the sign to the type.
+fn constant(value: &AttributeValue<crate::index::Reader>, has_sign: bool) -> Option<i128> {
+    Some(match value {
+        AttributeValue::Sdata(number) => i128::from(*number),
+        AttributeValue::Data1(number) if has_sign => i128::from(*number as i8),
+        AttributeValue::Data2(number) if has_sign => i128::from(*number as i16),
+        AttributeValue::Data4(number) if has_sign => i128::from(*number as i32),
+        AttributeValue::Data8(number) if has_sign => i128::from(*number as i64),
+        AttributeValue::Block(bytes) if has_sign => signed(bytes.bytes()),
+        AttributeValue::Block(bytes) => unsigned(bytes.bytes()) as i128,
+        value => i128::from(value.udata_value()?),
+    })
 }
 
 fn unsigned(bytes: &[u8]) -> u128 {
@@ -688,7 +720,10 @@ impl fmt::Display for Value {
             Self::Single(number) => write!(f, "{number:?}"),
             Self::Bool(value) => write!(f, "{value}"),
             Self::Char(value) => write!(f, "{value:?}"),
-            Self::Letter(value) => write!(f, "{} '{}'", *value as i8, value.escape_ascii()),
+            Self::Letter(value, signed) => {
+                let number = if *signed { i32::from(*value as i8) } else { i32::from(*value) };
+                write!(f, "{number} '{}'", value.escape_ascii())
+            }
             Self::Text { text, length } => {
                 write!(f, "{text:?}")?;
                 if *length > text.len() as u64 { write!(f, "…") } else { Ok(()) }

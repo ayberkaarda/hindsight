@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use hs_record::Program;
 use hs_symbols::{Machine, Place, Written};
-use hs_vm::{Instr, Module, Op};
+use hs_vm::{Instr, Module, Op, Shape};
 
 use crate::view::Position;
 use crate::watch::Watch;
@@ -99,6 +99,24 @@ impl Machine for Scene<'_> {
     }
 
     fn written(&self, local: u32, range: Range<u32>) -> Written {
+        let code = self.program.module().code();
+        self.on_the_way(&range, |pc| writes(&code[pc as usize], local))
+    }
+
+    fn stored(&self, base: u32, bytes: Range<i64>, range: Range<u32>) -> Written {
+        let code = self.program.module().code();
+        self.on_the_way(&range, |pc| stores(code, pc, base, &bytes))
+    }
+
+    fn is_parameter(&self, local: u32) -> bool {
+        local < u32::from(self.position.parameters)
+    }
+}
+
+impl Scene<'_> {
+    /// Whether the function executes a certain kind of instruction on its way
+    /// from the start of a range to the current instruction.
+    fn on_the_way(&self, range: &Range<u32>, wanted: impl Fn(u32) -> bool) -> Written {
         let module = self.program.module();
         let Some(function) = module.function_at(self.position.pc) else { return Written::Perhaps };
         let code = module.functions()[function].code.clone();
@@ -107,13 +125,19 @@ impl Machine for Scene<'_> {
         let Some(left) = self.effort.get().checked_sub(size) else { return Written::Perhaps };
         self.effort.set(left);
         let inside = |pc: u32| address(module, pc).is_some_and(|address| range.contains(&address));
-        written(module, code, inside, self.position.pc, local)
+        on_the_way(module, code, inside, self.position.pc, wanted)
     }
 }
 
 /// Follows all ways through the part of a function that is `inside`, from
 /// every place where the program can enter it to `end`.
-fn written(module: &Module, code: Range<u32>, inside: impl Fn(u32) -> bool, end: u32, local: u32) -> Written {
+fn on_the_way(
+    module: &Module,
+    code: Range<u32>,
+    inside: impl Fn(u32) -> bool,
+    end: u32,
+    wanted: impl Fn(u32) -> bool,
+) -> Written {
     const BEFORE: u8 = 1;
     const AFTER: u8 = 2;
     let index = |pc: u32| (pc - code.start) as usize;
@@ -137,7 +161,7 @@ fn written(module: &Module, code: Range<u32>, inside: impl Fn(u32) -> bool, end:
             continue;
         }
         seen[index(pc)] |= state;
-        let state = if writes(&module.code()[pc as usize], local) { AFTER } else { state };
+        let state = if wanted(pc) { AFTER } else { state };
         successors(module, pc, &mut nexts);
         let entered = nexts.iter().filter(|pc| code.contains(pc) && inside[index(**pc)]);
         next.extend(entered.map(|pc| (*pc, state)));
@@ -157,6 +181,36 @@ fn writes(instruction: &Instr, local: u32) -> bool {
         return (first..first + u32::from(instruction.b)).contains(&local);
     }
     instruction.result_slot().is_some_and(|slot| u32::from(slot) == local)
+}
+
+/// Whether an instruction writes to bytes of the frame or computes the address
+/// of one of them, for example for a function that fills an array.
+fn stores(code: &[Instr], pc: u32, base: u32, bytes: &Range<i64>) -> bool {
+    let instruction = &code[pc as usize];
+    let is_base = |slot: u16| u32::from(slot) == base;
+    let number = |value: u32| i64::from(value as i32);
+    match (instruction.op, instruction.op.describe().0) {
+        (op, Shape::Store) if is_base(instruction.a) => {
+            let start = i64::from(instruction.imm);
+            start < bytes.end && bytes.start < start + i64::from(op.access_width().unwrap_or(0))
+        }
+        (Op::I32AddImm, _) if is_base(instruction.a) => bytes.contains(&number(instruction.imm)),
+        (Op::I32Add, _) if is_base(instruction.a) || is_base(instruction.b) => {
+            let other = if is_base(instruction.a) { instruction.b } else { instruction.a };
+            // Code without optimisation puts the number into a slot shortly
+            // before.
+            let before = code[..pc as usize].iter().rev().take(8);
+            let set = before.clone().find(|one| one.result_slot() == Some(other));
+            set.is_some_and(|set| set.op == Op::Const32 && bytes.contains(&number(set.imm)))
+        }
+        (Op::Copy, _) => is_base(instruction.a) && bytes.contains(&0),
+        (Op::CopyMany, _) => {
+            let first = u32::from(instruction.a);
+            (first..first + u32::from(instruction.b)).contains(&base) && bytes.contains(&0)
+        }
+        (Op::MemoryCopy | Op::MemoryFill | Op::MemoryInit, _) => is_base(instruction.d) && bytes.contains(&0),
+        _ => false,
+    }
 }
 
 /// The instructions that can follow.
@@ -193,7 +247,7 @@ mod tests {
         };
         let start = find(&start);
         let end = find(&|instruction| instruction.op == Op::Call);
-        written(&module, code.clone(), |pc| pc >= start, end, 0)
+        on_the_way(&module, code.clone(), |pc| pc >= start, end, |pc| writes(&module.code()[pc as usize], 0))
     }
 
     #[test]

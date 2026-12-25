@@ -41,6 +41,14 @@ impl Machine for Loop {
     fn written(&self, local: u32, _range: Range<u32>) -> Written {
         [Written::Always, Written::Never, Written::Perhaps][local as usize % 3]
     }
+
+    fn stored(&self, _base: u32, bytes: Range<i64>, _range: Range<u32>) -> Written {
+        [Written::Always, Written::Never][bytes.start as usize % 2]
+    }
+
+    fn is_parameter(&self, local: u32) -> bool {
+        local < 2
+    }
 }
 
 /// Asks everything about some places in the code.

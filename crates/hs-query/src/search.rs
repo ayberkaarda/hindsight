@@ -12,6 +12,7 @@ use std::thread;
 use hs_record::{Recording, Replay, Segment};
 use hs_vm::WASM_PAGE;
 
+use crate::source::address;
 use crate::timeline::SLICE;
 use crate::watch::{Direction, Found, Outcome};
 use crate::{Cancel, QueryError, Timeline, Watch};
@@ -50,22 +51,36 @@ impl Timeline<'_> {
         search(recording, watch, order, Direction::Backward, (0, before), cancel)
     }
 
-    /// Whether the call of a function was left between two ticks. `frame` is its
-    /// position in the list of called functions; 0 is the outermost one.
+    /// Whether a function was left between two ticks, or reached an instruction
+    /// outside of the addresses `valid`. `frame` is its position in the list of
+    /// called functions; 0 is the outermost one.
     ///
     /// # Errors
     ///
     /// As [`Self::last`].
-    pub fn is_left(&self, frame: u32, ticks: Range<u64>, cancel: &Cancel) -> Result<bool, QueryError> {
+    pub fn is_left(
+        &self,
+        frame: u32,
+        valid: Option<&Range<u32>>,
+        ticks: Range<u64>,
+        cancel: &Cancel,
+    ) -> Result<bool, QueryError> {
         let recording = self.recording();
         check_range(recording, ticks.end)?;
         if ticks.is_empty() {
             return Ok(false);
         }
+        let module = recording.module();
+        let outside = |pc: &u32| match (valid, address(module, *pc)) {
+            (Some(valid), Some(address)) => !valid.contains(&address),
+            _ => false,
+        };
+        let code = (0..module.code().len() as u32).filter(outside).collect();
         let segment = |tick| recording.segment_at(tick).unwrap_or(recording.len());
         let order = segment(ticks.start)..(segment(ticks.end - 1) + 1).min(recording.len());
         let range = (ticks.start, ticks.end);
-        let answer = search(recording, &Watch::Depth(frame), order, Direction::Forward, range, cancel)?;
+        let watch = Watch::Steps { code, frame };
+        let answer = search(recording, &watch, order, Direction::Forward, range, cancel)?;
         Ok(answer.tick.is_some())
     }
 
