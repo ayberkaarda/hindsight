@@ -205,14 +205,13 @@ impl Own {
             .imports()
             .iter()
             .map(|import| match import.ty {
-                ExternType::Func(ty) => store.add_host_func(&module.types()[ty as usize], 0),
-                ExternType::Table(ty) => store.add_table(ty).map_err(|error| error.to_string())?,
-                ExternType::Memory(ty) => store.add_memory(ty).map_err(|error| error.to_string())?,
-                ExternType::Global(ty) => {
-                    store.add_global(ty, import_value(ty.value, 5)).map_err(|error| error.to_string())?
-                }
+                ExternType::Func(ty) => Ok(store.add_host_func(&module.types()[ty as usize], 0)),
+                ExternType::Table(ty) => store.add_table(ty),
+                ExternType::Memory(ty) => store.add_memory(ty),
+                ExternType::Global(ty) => store.add_global(ty, import_value(ty.value, 5)),
             })
-            .collect();
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())?;
         let instance = match store.instantiate(module, &imports) {
             Ok(instance) => instance,
             Err(LinkError::Trap(trap)) => return Ok(Err(trap)),

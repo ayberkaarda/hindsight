@@ -655,15 +655,21 @@ impl Writer<'_, '_> {
 
     fn division(&mut self, ty: ValType, depth: u32) -> Result<()> {
         self.value(ty, depth - 1)?;
-        self.value(ty, depth - 1)?;
         let wide = ty == I64;
-        if self.below(50)? != 7 {
-            // Odd and positive, so never zero or minus one.
-            self.code.extend(if wide {
-                [I::I64Const(0xffff), I::I64And, I::I64Const(1), I::I64Or]
-            } else {
-                [I::I32Const(0xffff), I::I32And, I::I32Const(1), I::I32Or]
-            });
+        if self.below(3)? == 0 {
+            // Zero and minus one are possible and trap.
+            let divisor = i32::from(self.input.arbitrary::<i8>()?);
+            self.code.push(if wide { I::I64Const(divisor.into()) } else { I::I32Const(divisor) });
+        } else {
+            self.value(ty, depth - 1)?;
+            if self.below(50)? != 7 {
+                // Odd and positive, so never zero or minus one.
+                self.code.extend(if wide {
+                    [I::I64Const(0xffff), I::I64And, I::I64Const(1), I::I64Or]
+                } else {
+                    [I::I32Const(0xffff), I::I32And, I::I32Const(1), I::I32Or]
+                });
+            }
         }
         let choice = self.below(4)?;
         self.code.push(match (wide, choice) {
