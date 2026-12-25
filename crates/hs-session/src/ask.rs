@@ -4,13 +4,17 @@ use std::ops::Range;
 
 use hs_query::{Answer, Cancel, Timeline, Watch, frames};
 use hs_symbols::{Doubt, Owner, Place, Variable};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::calls::calls;
 use crate::view::{JumpView, Reached};
 use crate::{Session, SessionError};
 
 /// What a question is about.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+#[ts(export)]
 pub enum Subject {
     /// A variable or a part of it, like `list[2].name`
     Variable {
@@ -34,11 +38,16 @@ pub enum Subject {
         index: u16,
     },
     /// A global of the module
-    Global(u32),
+    Global {
+        /// Number of the global
+        index: u32,
+    },
 }
 
 /// Where a search goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub enum Direction {
     /// To the last write before the tick
     Back,
@@ -116,7 +125,7 @@ impl Session {
             Subject::Memory { start, length } => {
                 return Ok((Watch::Memory { memory: 0, start: *start, length: *length }, None));
             }
-            Subject::Global(index) => return Ok((Watch::Global(*index), None)),
+            Subject::Global { index } => return Ok((Watch::Global(*index), None)),
             Subject::Local { frame, index } => {
                 let program = &timeline.seek(tick, cancel)?.program;
                 let watch = self.with_call(program, *frame, |call, _| {

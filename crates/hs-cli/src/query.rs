@@ -232,7 +232,7 @@ pub(crate) fn find(options: &Find) -> Result<(), CliError> {
     let subject = if let Some((start, length)) = target.memory {
         Some(Subject::Memory { start, length })
     } else if let Some(index) = target.global {
-        Some(Subject::Global(index))
+        Some(Subject::Global { index })
     } else if let Some((frame, path)) = &target.variable {
         let (frame, path) = (*frame as usize, path.clone());
         let found = session.variable(&mut timeline, tick, frame, &path, &cancel)?;

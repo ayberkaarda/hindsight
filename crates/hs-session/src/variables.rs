@@ -4,6 +4,7 @@ use hs_query::{Cancel, Position, Timeline};
 use hs_symbols::{Doubt, Missing, Place, Value, Variable};
 use hs_vm::{Module, ValType};
 
+use crate::ask::Subject;
 use crate::view::{DoubtView, MissingView, PartView, PlaceView, ValueView, VariableView};
 use crate::{Session, SessionError};
 
@@ -11,7 +12,7 @@ use crate::{Session, SessionError};
 const MOST_TEXT: usize = 200;
 
 impl Session {
-    /// The variables of a function. `frame` is its number in
+    /// The variables of a function. `frame_number` is its number in
     /// [`crate::StateView::frames`]. Without debug information these are the
     /// parameters and locals of the module.
     ///
@@ -22,20 +23,24 @@ impl Session {
         &self,
         timeline: &mut Timeline<'_>,
         tick: u64,
-        frame: usize,
+        frame_number: usize,
         cancel: &Cancel,
     ) -> Result<Vec<VariableView>, SessionError> {
         let program = &timeline.seek(tick, cancel)?.program;
-        self.with_call(program, frame, |call, scene| match (self.symbols(), &call.frame, scene.address()) {
-            (Some(symbols), Some(frame), Some(address)) => {
-                symbols.variables(address, frame, scene).into_iter().map(variable).collect()
+        self.with_call(program, frame_number, |call, scene| {
+            match (self.symbols(), &call.frame, scene.address()) {
+                (Some(symbols), Some(frame), Some(address)) => symbols
+                    .variables(address, frame, scene)
+                    .into_iter()
+                    .map(|found| variable(found, frame_number))
+                    .collect(),
+                _ => locals(program.module(), call.position, frame_number),
             }
-            _ => locals(program.module(), call.position),
         })
     }
 }
 
-fn variable(variable: Variable) -> VariableView {
+fn variable(variable: Variable, frame: usize) -> VariableView {
     let doubt = variable.doubt.map(|doubt| match doubt {
         Doubt::Reused => DoubtView::Reused,
         Doubt::Constant => DoubtView::Constant,
@@ -46,11 +51,11 @@ fn variable(variable: Variable) -> VariableView {
         _ => None,
     };
     // A path always means the variable that is not hidden.
-    let subject = (!variable.hidden).then(|| variable.name.clone());
+    let path = (!variable.hidden).then(|| variable.name.clone());
     let clear = doubt != Some(DoubtView::Reused) && !variable.shared && variable.place.is_some();
     VariableView {
-        value: value(&variable.value, subject.as_deref(), 0),
-        subject: subject.filter(|_| clear),
+        value: value(&variable.value, path.as_deref(), 0, frame),
+        subject: path.filter(|_| clear).map(|path| Subject::Variable { frame, path }),
         name: variable.name,
         ty: variable.ty,
         parameter: variable.parameter,
@@ -61,11 +66,11 @@ fn variable(variable: Variable) -> VariableView {
 }
 
 /// `path` leads to the value after `targets` pointers.
-fn value(value: &Value, path: Option<&str>, targets: usize) -> ValueView {
-    let part = |name: String, subject: Option<String>, inner: &Value| PartView {
-        value: self::value(inner, subject.as_deref(), 0),
+fn value(value: &Value, path: Option<&str>, targets: usize, frame: usize) -> ValueView {
+    let part = |name: String, path: Option<String>, inner: &Value| PartView {
+        value: self::value(inner, path.as_deref(), 0, frame),
         name,
-        subject,
+        subject: path.map(|path| Subject::Variable { frame, path }),
     };
     // A field is found through any number of pointers.
     let field = |name: &str| path.map(|path| format!("{path}{}{name}", if targets > 0 { "->" } else { "." }));
@@ -77,7 +82,7 @@ fn value(value: &Value, path: Option<&str>, targets: usize) -> ValueView {
                 part(name.to_owned(), field(name), inner)
             })
             .collect(),
-        Value::Variant(_, inner) => self::value(inner, path, targets).parts,
+        Value::Variant(_, inner) => self::value(inner, path, targets, frame).parts,
         Value::List { items, .. } => {
             let path = path.filter(|_| targets == 0);
             let items = items.iter().enumerate();
@@ -88,13 +93,17 @@ fn value(value: &Value, path: Option<&str>, targets: usize) -> ValueView {
                 .collect()
         }
         Value::Pointer(_, Some(inner)) => match &**inner {
-            Value::Struct(_) | Value::Variant(..) => self::value(inner, path, targets + 1).parts,
+            Value::Struct(_) | Value::Variant(..) => self::value(inner, path, targets + 1, frame).parts,
             Value::Text { .. } => Vec::new(),
             Value::Missing(_) | Value::Cut => Vec::new(),
             other => {
                 let stars = "*".repeat(targets + 1);
-                let subject = path.map(|path| format!("{stars}{path}"));
-                vec![PartView { name: "*".to_owned(), subject, value: self::value(other, path, targets + 1) }]
+                let subject = path.map(|path| Subject::Variable { frame, path: format!("{stars}{path}") });
+                vec![PartView {
+                    name: "*".to_owned(),
+                    subject,
+                    value: self::value(other, path, targets + 1, frame),
+                }]
             }
         },
         _ => Vec::new(),
@@ -121,7 +130,7 @@ fn short(mut text: String) -> String {
     text
 }
 
-fn locals(module: &Module, position: &Position) -> Vec<VariableView> {
+fn locals(module: &Module, position: &Position, frame: usize) -> Vec<VariableView> {
     let values = local_values(module, position).into_iter().enumerate();
     values
         .map(|(index, (ty, text))| VariableView {
@@ -131,7 +140,7 @@ fn locals(module: &Module, position: &Position) -> Vec<VariableView> {
             hidden: false,
             value: ValueView { text, missing: None, parts: Vec::new() },
             doubt: None,
-            subject: Some(format!("local {index}")),
+            subject: Some(Subject::Local { frame, index: index as u16 }),
             place: None,
         })
         .collect()

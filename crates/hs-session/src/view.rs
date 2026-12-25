@@ -4,6 +4,8 @@
 use serde::Serialize;
 use ts_rs::TS;
 
+use crate::ask::Subject;
+
 /// A recording without its states.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -210,7 +212,7 @@ pub struct VariableView {
     pub doubt: Option<DoubtView>,
     /// What to ask to find its last write. Nothing if there is no single place
     /// to look at
-    pub subject: Option<String>,
+    pub subject: Option<Subject>,
     /// Where it is in the memory
     pub place: Option<PlaceView>,
 }
@@ -259,8 +261,8 @@ pub struct ValueView {
 pub struct PartView {
     /// The name of the field, the number of the item, or `*`
     pub name: String,
-    /// The path that leads to it, to ask for its last write
-    pub subject: Option<String>,
+    /// What to ask to find its last write
+    pub subject: Option<Subject>,
     /// The value
     pub value: ValueView,
 }

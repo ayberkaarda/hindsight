@@ -206,10 +206,24 @@ impl Symbols {
 
     /// The code of all lines of the files that are `wanted`, from each place
     /// where a line begins up to the next one.
+    ///
+    /// The line with the name of a function is not included if its body has
+    /// another one: the function has not stored its parameters yet.
     #[must_use]
     pub fn all_lines(&self, wanted: impl Fn(u32) -> bool) -> Vec<Range<u32>> {
-        let all = self.statements(&self.rows, |_| true).into_iter();
-        all.filter(|(_, at)| wanted(at.file)).map(|(range, _)| range).collect()
+        let all = self.statements(&self.rows, |_| true);
+        let mut lines = Vec::with_capacity(all.len());
+        for (index, (range, at)) in all.iter().enumerate() {
+            let function = self.function_around(range.start).map(|(range, _)| range);
+            let begins = function.is_some_and(|function| {
+                function.start == range.start
+                    && all.get(index + 1).is_some_and(|(next, _)| function.contains(&next.start))
+            });
+            if !begins && wanted(at.file) {
+                lines.push(range.clone());
+            }
+        }
+        lines
     }
 
     /// The lines of a file at which code begins, ascending.
