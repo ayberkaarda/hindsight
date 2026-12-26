@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const windows = process.platform === "win32";
@@ -20,6 +20,8 @@ try {
   for (const file of ["LICENSE", "README.txt", "THIRD-PARTY-NOTICES.txt"]) assert(existsSync(join(folder, file)), file);
 
   const program = join(folder, windows ? "hindsight.exe" : "hindsight");
+  const names = [homedir(), join(import.meta.dirname, "..")];
+  for (const name of names) assert(!readFileSync(program).includes(name), "the program names a folder of this computer");
   const hindsight = (...given) => {
     const { status, stdout, stderr } = spawnSync(program, given, { cwd: folder, encoding: "utf8" });
     return { status, output: stdout + stderr };

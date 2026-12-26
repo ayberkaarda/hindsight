@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { notices } from "./notices.mjs";
 
@@ -12,7 +13,8 @@ if (process.arch !== "x64" || !["win32", "linux"].includes(process.platform)) {
   throw new Error("packages are made for Windows and Linux on x86-64 only");
 }
 const target = windows ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-gnu";
-const run = (program, given, cwd = root) => execFileSync(program, given, { cwd, stdio: "inherit" });
+const run = (program, given, cwd = root, more = {}) =>
+  execFileSync(program, given, { cwd, stdio: "inherit", env: { ...process.env, ...more } });
 
 const { packages } = JSON.parse(
   execFileSync("cargo", ["metadata", "--format-version=1", "--locked", "--no-deps"], { cwd: root, encoding: "utf8" }),
@@ -24,7 +26,14 @@ if (manifest.version !== version) throw new Error(`the extension has the version
 const { text, count, without } = notices(target);
 if (without.length > 0) throw new Error(`no licence text for ${without.join(", ")}`);
 
-run("cargo", ["build", "--release", "--locked", "-p", "hs-cli"]);
+// Messages of the compiler name source files. Without the folders of this
+// computer, and in a folder of its own because the options change everything.
+const home = process.env.CARGO_HOME ?? join(homedir(), ".cargo");
+const options = [`--remap-path-prefix=${home}=cargo`, `--remap-path-prefix=${root}=.`];
+const built = join(root, "target", "package-build");
+run("cargo", ["build", "--release", "--locked", "-p", "hs-cli", "--target-dir", built], root, {
+  CARGO_ENCODED_RUSTFLAGS: options.join("\x1f"),
+});
 
 const output = join(root, "target", "package");
 rmSync(output, { recursive: true, force: true });
@@ -39,7 +48,7 @@ const name = `hindsight-${version}-${target}`;
 const folder = join(output, name);
 mkdirSync(join(folder, "example"), { recursive: true });
 const program = windows ? "hindsight.exe" : "hindsight";
-copyFileSync(join(root, "target", "release", program), join(folder, program));
+copyFileSync(join(built, "release", program), join(folder, program));
 copyFileSync(join(root, "LICENSE"), join(folder, "LICENSE"));
 copyFileSync(join(root, "scripts", "notices", "README.txt"), join(folder, "README.txt"));
 copyFileSync(join(root, "guests", "c", "ledger.c"), join(folder, "example", "ledger.c"));
