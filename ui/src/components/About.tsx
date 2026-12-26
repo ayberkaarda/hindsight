@@ -29,7 +29,7 @@ function ending(text: Text, overview: Overview, last: StateView | null): { title
         end: hex(overview.memory),
       };
       return {
-        title: t("about.trapped", { place: placeName(text, last?.frames[0]) }),
+        title: last ? t("about.trapped", { place: placeName(text, last.frames[0]) }) : t("about.trappedOnly"),
         body: values
           ? t(access.write ? "about.trapWrite" : "about.trapRead", values)
           : t("about.trapBody", { reason: reason(text, overview, last) }),
@@ -195,12 +195,9 @@ export function About() {
         <NoteBanner />
         <div className="min-h-[166px] pt-9 narrow:pt-6 px-(--side) pl-[150px] narrow:pl-(--side)">
           <p className="font-mono text-small text-quiet">{t("about.opened", { name: fileName(overview.name) })}</p>
-          {ready && (
-            <>
-              <h1 tabIndex={-1} className="mt-1.5 max-w-[900px] text-page font-bold wrap-anywhere">{title}</h1>
-              <p className="mt-2 max-w-[720px] text-lead wrap-anywhere">{body}</p>
-            </>
-          )}
+          {/* The page has a heading from the beginning. Only the place of a crash follows. */}
+          <h1 tabIndex={-1} className="mt-1.5 max-w-[900px] text-page font-bold wrap-anywhere">{title}</h1>
+          {ready && <p className="mt-2 max-w-[720px] text-lead wrap-anywhere">{body}</p>}
           <div className="mt-[18px] flex flex-wrap gap-2">
             <button type="button" className="button button-main" onClick={go(overview.end)}>
               {t(trapped ? "about.toCrash" : overview.damage ? "about.toLast" : "about.toEnd")}

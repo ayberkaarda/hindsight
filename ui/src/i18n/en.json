@@ -322,6 +322,7 @@
   "say.return": "Returns to {function}.",
   "say.bytes": "{count} {count:byte|bytes}",
   "about.opened": "{name}, opened read only",
+  "about.trappedOnly": "The program trapped",
   "about.trapped": "The program trapped in {place}",
   "about.returned": "The program ran to its end",
   "about.exited": "The program ended with code {code}",

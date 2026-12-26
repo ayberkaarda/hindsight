@@ -36,3 +36,6 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-26 | A step into a function skips its opening line. | The function has not stored its parameters there, so they have no values yet. |
 | 2026-12-26 | The editor extension takes the executable only from the settings of the user. | An opened folder could otherwise start any program. |
 | 2026-12-26 | A source file is shown only for the name that has the most folders in common with it, and for none if two are equal. | Many projects have a `src/lib.rs`, and so has the standard library. |
+| 2026-12-26 | The archives contain a small program that crashes, with its source. | Somebody without a compiler can find a bug backwards within a minute. |
+| 2026-12-26 | The extension package is written by a script of this repository. | The usual tool brings more than a hundred packages for a zip file with two lists. |
+| 2026-12-26 | The executables are not signed. | A certificate costs money each year. The release has checksums. |
