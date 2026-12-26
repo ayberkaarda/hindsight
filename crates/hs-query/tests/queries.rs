@@ -465,7 +465,7 @@ fn counts_do_not_depend_on_the_threads() {
     for _ in 0..100 {
         assert_eq!(timeline.last(&watch, recording.end(), &cancel).unwrap(), first);
         let depth = timeline.last(&Watch::Depth(1), recording.end(), &cancel).unwrap();
-        assert_eq!((depth.skipped, depth.scanned > 0), (0, true));
+        assert_eq!((depth.skipped, !depth.replayed.is_empty()), (0, true));
     }
 }
 

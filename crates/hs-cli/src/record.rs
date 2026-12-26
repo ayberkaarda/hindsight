@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::Args;
-use hs_record::{Meta, Options, Outcome, Program, RecordError};
+use hs_record::{Meta, Options, Program, RecordError};
+use hs_session::describe;
 use hs_vm::{Limits, Module};
 use hs_wasi::{Config, Directory, Wasi};
 
@@ -119,15 +120,6 @@ fn contains(directory: &Path, file: &Path) -> bool {
     match (directory.canonicalize(), parent.canonicalize()) {
         (Ok(directory), Ok(parent)) => parent.starts_with(directory),
         _ => false,
-    }
-}
-
-pub(crate) fn describe(outcome: Outcome) -> String {
-    match outcome {
-        Outcome::Returned => "The program returned".to_owned(),
-        Outcome::Exited(code) => format!("The program ended with code {code}"),
-        Outcome::Trapped(trap) => format!("The program failed: {trap}"),
-        Outcome::Stopped => "The recording was stopped".to_owned(),
     }
 }
 

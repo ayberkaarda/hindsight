@@ -14,9 +14,11 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+hs-dap.workspace = true
 hs-query.workspace = true
 hs-record.workspace = true
 hs-server.workspace = true
+hs-session.workspace = true
 hs-symbols.workspace = true
 hs-vm.workspace = true
 hs-wasi.workspace = true

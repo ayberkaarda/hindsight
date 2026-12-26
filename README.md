@@ -2,7 +2,9 @@
 
 A time-travel debugger for WebAssembly programs. Record a program once, then move through its execution in both directions and ask who last wrote a value.
 
-**Status: under construction.** The virtual machine runs WebAssembly 2.0 programs without SIMD, counts every instruction and can stop at any of them. A run can be recorded and replayed bit for bit, on Windows and on Linux. Searches go backwards from any moment to the instruction that wrote a value. Source lines and variables of C and Rust programs are shown and can be searched for. An own compiler for x86-64 makes recording and replaying about six times as fast as interpreting. The interface follows.
+**Status: under construction.** The virtual machine runs WebAssembly 2.0 programs without SIMD, counts every instruction and can stop at any of them. A run can be recorded and replayed bit for bit, on Windows and on Linux. Searches go backwards from any moment to the instruction that wrote a value. Source lines and variables of C and Rust programs are shown and can be searched for. An own compiler for x86-64 makes recording and replaying about six times as fast as interpreting. The interface runs in the browser, and an extension debugs recordings in Visual Studio Code.
+
+![The interface at the crash of the example: the timeline, the source line and the damaged pointer](docs/images/crash.png)
 
 ## Build
 
@@ -11,7 +13,7 @@ You need Rust (the version is chosen by `rust-toolchain.toml`), Node.js 26.15.1,
 ```sh
 just setup
 just check
-cargo run -p hs-cli -- serve
+cargo build --release -p hs-cli    # target/release/hindsight
 ```
 
 ## Record and replay
@@ -24,7 +26,21 @@ cargo run --release -p hs-cli -- info program.hsr
 
 Programs are WebAssembly files for WASI preview 1, for example from `cargo build --target wasm32-wasip1`. A program sees only the directories given with `--dir` and the variables given with `--env`.
 
-## Go back in time
+## Look at a recording
+
+```sh
+hindsight serve program.hsr --source ./src
+```
+
+The command prints an address for the browser. Drag the timeline, step in both directions, and ask *Who wrote this?* on any variable or byte. Every key is shown with <kbd>?</kbd>. The server listens only on this computer, and the address contains a secret. Source files are read only below the folders given with `--source`; the default is the current one.
+
+![The answer: the line that wrote the bytes, before and after the write](docs/images/origin.png)
+
+`node scripts/demo.mjs` makes the recording of the pictures.
+
+For Visual Studio Code there is an [extension](editors/vscode). It steps backwards with the usual buttons.
+
+## Go back in time on the command line
 
 ```sh
 hindsight state program.hsr --at 1200 --variables     # functions, lines and variables
@@ -70,6 +86,7 @@ This is a debugger, not a sandbox for hostile programs in production.
 - [How the compiler works](docs/internals/compiler.md)
 - [Time travel](docs/internals/time-travel.md)
 - [Source level](docs/internals/source-level.md)
+- [The interface and the editor](docs/internals/interface.md)
 - [The recording file](docs/format/hsr.md)
 - [Benchmarks](docs/benchmarks.md)
 - [Results of the official WebAssembly test suite](docs/testsuite.md)

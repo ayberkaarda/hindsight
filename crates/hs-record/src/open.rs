@@ -408,8 +408,9 @@ fn state_size(initial: &Program, limits: Limits) -> u64 {
     size
 }
 
-/// The clock of a real run never gets here, and sums of ticks cannot overflow.
-const LAST_TICK: u64 = 1 << 62;
+/// The clock of a real run never gets here, sums of ticks cannot overflow, and
+/// JavaScript can tell all of them apart.
+const LAST_TICK: u64 = 1 << 53;
 
 /// Most bytes of the pages in the snapshot at the end of a segment.
 pub(crate) fn pages_size(segment: &Segment) -> u64 {

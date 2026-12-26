@@ -115,6 +115,16 @@ impl Program {
         self.advance_with(|program| program.engine.run(&mut program.machine, limit))
     }
 
+    /// The same as [`Self::advance`], and raises `deepest` to the largest number of
+    /// functions that were being executed at the same time.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::advance`].
+    pub fn advance_deepest(&mut self, limit: u64, deepest: &mut usize) -> Result<Stop, CallError> {
+        self.advance_with(|program| program.engine.run_deepest(&mut program.machine, limit, deepest))
+    }
+
     /// The same with the interpreter, and shows every instruction to a probe. If
     /// the probe stops the program, the result is [`Stop::Limit`].
     ///

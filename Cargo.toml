@@ -11,17 +11,19 @@ repository = "https://github.com/ayberkaarda/hindsight"
 publish = false
 
 [workspace.dependencies]
+hs-dap = { path = "crates/hs-dap" }
 hs-jit = { path = "crates/hs-jit" }
 hs-query = { path = "crates/hs-query" }
 hs-record = { path = "crates/hs-record" }
 hs-server = { path = "crates/hs-server" }
+hs-session = { path = "crates/hs-session" }
 hs-symbols = { path = "crates/hs-symbols" }
 hs-wasi = { path = "crates/hs-wasi" }
 hs-vm = { path = "crates/hs-vm" }
 
 arbitrary = "=1.5.0"
 blake3 = "=1.8.9"
-axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 clap = { version = "=4.6.10", features = ["derive"] }
 getrandom = "=0.4.3"
 gimli = { version = "=0.34.1", default-features = false, features = ["read-all"] }

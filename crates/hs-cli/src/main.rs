@@ -6,10 +6,12 @@ mod replay;
 
 use std::error::Error;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use hs_server::{Server, ServerError};
+use hs_session::Sources;
 use tracing_subscriber::EnvFilter;
 
 /// Time-travel debugger for WebAssembly programs.
@@ -36,10 +38,19 @@ enum Command {
     Find(query::Find),
     /// Open the interface on the loopback address.
     Serve(Serve),
+    /// Let an editor debug a recording. The editor starts this command and
+    /// talks to it with the Debug Adapter Protocol
+    Dap,
 }
 
 #[derive(Debug, Args)]
 struct Serve {
+    /// The recording to show
+    recording: Option<PathBuf>,
+    /// A folder with the source files of the program. Can be repeated. The
+    /// default is the current directory. Files anywhere else are never read.
+    #[arg(long = "source", value_name = "FOLDER")]
+    sources: Vec<PathBuf>,
     /// Port on 127.0.0.1. The system picks a free one by default.
     #[arg(long, default_value_t = 0)]
     port: u16,
@@ -51,6 +62,8 @@ enum CliError {
     Server(#[from] ServerError),
     #[error("could not start the asynchronous runtime")]
     Runtime(#[source] io::Error),
+    #[error("the connection to the editor broke")]
+    Editor(#[source] io::Error),
     #[error("could not write to the terminal")]
     Output(#[source] io::Error),
     #[error("could not read {path}")]
@@ -88,6 +101,8 @@ enum CliError {
     Record(#[from] hs_record::RecordError),
     #[error(transparent)]
     Query(#[from] hs_query::QueryError),
+    #[error(transparent)]
+    Session(#[from] hs_session::SessionError),
     #[error("{0}")]
     Question(String),
     #[error(transparent)]
@@ -107,7 +122,10 @@ fn main() -> ExitCode {
         Command::State(options) => query::state(&options),
         Command::Memory(options) => query::memory(&options),
         Command::Find(options) => query::find(&options),
-        Command::Serve(options) => serve(&options),
+        Command::Serve(options) => serve(options),
+        Command::Dap => {
+            hs_dap::run(io::BufReader::new(io::stdin()), io::stdout().lock()).map_err(CliError::Editor)
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -128,15 +146,16 @@ fn report(error: &CliError) {
         cause = next.source();
     }
     // Names from a hostile file can be part of an error.
-    let lines: Vec<_> = line.lines().map(replay::printable).collect();
+    let lines: Vec<_> = line.lines().map(hs_session::printable).collect();
     eprintln!("{}", lines.join("\n"));
 }
 
-fn serve(options: &Serve) -> Result<(), CliError> {
+fn serve(options: Serve) -> Result<(), CliError> {
+    let sources = if options.sources.is_empty() { vec![PathBuf::from(".")] } else { options.sources };
     let runtime =
         tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(CliError::Runtime)?;
     runtime.block_on(async {
-        let server = Server::bind(options.port).await?;
+        let server = Server::bind(options.port, options.recording, Sources::new(sources)).await?;
         let mut out = io::stdout().lock();
         writeln!(out, "{}", server.url()).and_then(|()| out.flush()).map_err(CliError::Output)?;
         eprintln!("Open this address in a browser. Press Ctrl+C to stop.");

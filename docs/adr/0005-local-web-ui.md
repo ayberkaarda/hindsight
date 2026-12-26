@@ -15,6 +15,8 @@ The interface draws a timeline, source code and memory. It must run on Windows a
 - No cookies are used, so another web site cannot make the browser send the secret.
 - `Host` and `Origin` are checked, which stops foreign names that point to the loopback address.
 - The content security policy allows nothing from outside.
+- Answers are JSON over plain HTTP. The browser closes the connection to cancel a question.
+- Source files are read only below the folders given with `--source`. Paths in a recording are never opened.
 
 ## Alternatives
 

@@ -5,13 +5,25 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use tower::ServiceExt;
 
-use crate::{Shared, Token, router};
+use hs_session::{Session, Sources};
+use tokio::sync::watch;
+
+use crate::api::Running;
+use crate::worker::Worker;
+use crate::{ErrorCode, Shared, Token, open, router};
 
 const HOST: &str = "127.0.0.1:4000";
 
 fn shared() -> Arc<Shared> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 4000));
-    Arc::new(Shared { token: Token::random().unwrap(), address })
+    let file = open(None, Sources::default());
+    Arc::new(Shared {
+        token: Token::random().unwrap(),
+        address,
+        file,
+        running: Running::default(),
+        stopping: watch::Sender::new(false),
+    })
 }
 
 async fn ask(shared: &Arc<Shared>, path: &str, headers: &[(&str, &str)]) -> (StatusCode, String) {
@@ -86,4 +98,215 @@ fn the_token_stays_out_of_debug_output() {
     let token = Token::random().unwrap();
     assert_eq!(token.as_str().len(), 32);
     assert!(!format!("{token:?}").contains(token.as_str()));
+}
+
+/// A server with the recording of a small program without debug information.
+/// It counts for a while and then divides by zero.
+async fn with_recording(rounds: u32) -> (tempfile::TempDir, Arc<Shared>) {
+    struct Nothing;
+    impl hs_record::Host for Nothing {
+        fn call(&mut self, _: u32, _: &[u64], _: &mut hs_record::Guest<'_>) -> hs_record::Reply {
+            unreachable!("the program imports nothing")
+        }
+    }
+    let text = format!(
+        r#"(module
+            (func (export "_start") (local i32)
+                (loop
+                    (i32.store (i32.const 64) (local.get 0))
+                    (local.set 0 (i32.add (local.get 0) (i32.const 1)))
+                    (br_if 0 (i32.lt_u (local.get 0) (i32.const {rounds}))))
+                (drop (i32.div_u (local.get 0) (i32.const 0))))
+            (memory (export "memory") 1))"#
+    );
+    let meta = hs_record::Meta {
+        name: "count.wasm".to_owned(),
+        arguments: vec!["count.wasm".to_owned()],
+        environment: Vec::new(),
+        directories: Vec::new(),
+        limits: hs_vm::Limits::default(),
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("count.hsr");
+    let file = std::fs::File::create(&path).unwrap();
+    let module = wat::parse_str(text).unwrap();
+    hs_record::record(&module, &meta, &mut Nothing, file, hs_record::Options::default()).unwrap();
+    let shared = with_file(Some(path));
+    (folder, shared)
+}
+
+fn with_file(path: Option<std::path::PathBuf>) -> Arc<Shared> {
+    let file = open(path, Sources::default());
+    Arc::new(Shared { file, ..Arc::into_inner(shared()).unwrap() })
+}
+
+async fn json(shared: &Arc<Shared>, path: &str, body: Option<&str>) -> (StatusCode, serde_json::Value) {
+    let request = if body.is_some() { Request::post(path) } else { Request::get(path) };
+    let request = request
+        .header("host", HOST)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {}", shared.token.as_str()))
+        .body(body.map_or_else(Body::empty, |body| Body::from(body.to_owned())))
+        .unwrap();
+    let response = router(Arc::clone(shared)).oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 24).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test]
+async fn a_recording_can_be_asked() {
+    let (_folder, shared) = with_recording(1000).await;
+    let (status, overview) = json(&shared, "/api/recording", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(overview["outcome"], serde_json::json!({"kind": "trapped", "trap": "divisionByZero"}));
+    let end = overview["end"].as_u64().unwrap();
+
+    let (_, state) = json(&shared, &format!("/api/state?tick={end}"), None).await;
+    assert_eq!((state["tick"].as_u64(), state["depth"].as_u64()), (Some(end), Some(1)));
+    let (_, variables) = json(&shared, &format!("/api/variables?tick={end}&frame=0"), None).await;
+    assert_eq!(variables[0]["value"]["text"], "1000");
+    let (_, memory) = json(&shared, &format!("/api/memory?tick={end}&start=64&length=4"), None).await;
+    assert_eq!(memory["bytes"], "e7030000");
+    let (_, internals) = json(&shared, &format!("/api/internals?tick={end}&frame=0"), None).await;
+    assert_eq!(internals["slots"][0]["text"], "1000");
+    let (_, profile) = json(&shared, &format!("/api/profile?start=0&end={end}&parts=10"), None).await;
+    assert_eq!(profile["deepest"].as_array().unwrap().len(), 10);
+
+    let ask = format!(
+        r#"{{"id":"a","tick":{end},"action":{{"kind":"ask","direction":"back","subject":{}}}}}"#,
+        r#"{"kind":"memory","start":64,"length":4}"#
+    );
+    let (status, jump) = json(&shared, "/api/jump", Some(&ask)).await;
+    assert_eq!((status, &jump["reached"]), (StatusCode::OK, &"found".into()), "{jump}");
+    let write = jump["tick"].as_u64().unwrap();
+    for (tick, bytes) in [(write, "e6030000"), (write + 1, "e7030000")] {
+        let (_, memory) = json(&shared, &format!("/api/memory?tick={tick}&start=64&length=4"), None).await;
+        assert_eq!(memory["bytes"], bytes);
+    }
+    let run = r#"{"id":"b","tick":5,"action":{"kind":"step","step":"run","breakpoints":[]}}"#;
+    // Without debug information a run has no breakpoints, but it has an end.
+    let (_, jump) = json(&shared, "/api/jump", Some(run)).await;
+    assert_eq!((jump["tick"].as_u64(), &jump["reached"]), (Some(end), &"end".into()));
+    let (status, progress) = json(&shared, "/api/progress/b", None).await;
+    assert_eq!((status, &progress["total"]), (StatusCode::OK, &0.into()));
+}
+
+#[tokio::test]
+async fn requests_that_cannot_be_answered() {
+    let (_folder, shared) = with_recording(10).await;
+    for (path, body, code) in [
+        ("/api/state", None, "bad_request"),
+        ("/api/state?tick=-1", None, "bad_request"),
+        ("/api/state?tick=999999", None, "out_of_range"),
+        ("/api/variables?tick=9&frame=7", None, "no_frame"),
+        ("/api/memory?tick=9&start=65535&length=2", None, "outside_memory"),
+        ("/api/memory?tick=9&start=0&length=70000", None, "bad_request"),
+        ("/api/profile?start=9&end=1&parts=1", None, "out_of_range"),
+        ("/api/source/0", None, "no_symbols"),
+        ("/api/source/..%2Fsecret", None, "bad_request"),
+        ("/api/jump", None, "unknown_endpoint"),
+        ("/api/jump", Some("{}"), "bad_request"),
+        (
+            "/api/jump",
+            Some(r#"{"id":"","tick":5,"action":{"kind":"step","step":"run","breakpoints":[]}}"#),
+            "bad_request",
+        ),
+        (
+            "/api/jump",
+            Some(r#"{"id":"a","tick":5,"action":{"kind":"step","step":"line","breakpoints":[]}}"#),
+            "no_symbols",
+        ),
+    ] {
+        let (status, answer) = json(&shared, path, body).await;
+        assert!(!status.is_success(), "{path}");
+        assert_eq!(answer["code"], code, "{path} {body:?}");
+    }
+}
+
+#[tokio::test]
+async fn files_that_cannot_be_opened() {
+    let (folder, shared) = with_recording(10).await;
+    assert_eq!(json(&shared, "/api/recording", None).await.0, StatusCode::OK);
+    let good = std::fs::read(folder.path().join("count.hsr")).unwrap();
+    let mut newer = good.clone();
+    newer[8] += 1;
+    for (bytes, code) in [(&b"something else"[..], "not_a_recording"), (&newer, "format_version")] {
+        let path = folder.path().join("other.hsr");
+        std::fs::write(&path, bytes).unwrap();
+        let (status, answer) = json(&with_file(Some(path)), "/api/recording", None).await;
+        assert_eq!((status, &answer["code"]), (StatusCode::UNPROCESSABLE_ENTITY, &code.into()), "{answer}");
+    }
+    let missing = with_file(Some(folder.path().join("missing.hsr")));
+    assert_eq!(json(&missing, "/api/state?tick=0", None).await.1["code"], "file_unreadable");
+}
+
+/// The browser closes the connection to cancel a question.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_request_ends_its_work() {
+    let (_folder, shared) = with_recording(100_000_000).await;
+    assert_eq!(json(&shared, "/api/recording", None).await.0, StatusCode::OK);
+    // The program writes the same page, but never this byte. So every segment
+    // must be searched.
+    let ask = |id: &str, tick: u64, address: u32| {
+        format!(
+            r#"{{"id":"{id}","tick":{tick},"action":{{"kind":"ask","direction":"forward",
+                "subject":{{"kind":"memory","start":{address},"length":1}}}}}}"#
+        )
+    };
+    let slow = {
+        let (shared, body) = (Arc::clone(&shared), ask("slow", 1, 80));
+        tokio::spawn(async move { json(&shared, "/api/jump", Some(&body)).await })
+    };
+    loop {
+        let (_, progress) = json(&shared, "/api/progress/slow", None).await;
+        if progress["total"].as_u64() > Some(0) {
+            break;
+        }
+        assert!(!slow.is_finished(), "the question was too fast for this test");
+    }
+    let cancel = shared.running.get("slow").unwrap();
+    slow.abort();
+    assert!(slow.await.unwrap_err().is_cancelled());
+    assert!(shared.running.get("slow").is_none() && cancel.check().is_err());
+    let (status, jump) = json(&shared, "/api/jump", Some(&ask("next", 1, 64))).await;
+    assert_eq!((status, &jump["reached"]), (StatusCode::OK, &"found".into()));
+    let (done, total) = cancel.progress();
+    assert!(done < total, "the search went on to its end");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_stops_gives_up_its_work() {
+    let (_folder, shared) = with_recording(100_000_000).await;
+    assert_eq!(json(&shared, "/api/recording", None).await.0, StatusCode::OK);
+    let body = r#"{"id":"slow","tick":1,"action":{"kind":"ask","direction":"forward",
+        "subject":{"kind":"memory","start":80,"length":1}}}"#;
+    let slow = {
+        let shared = Arc::clone(&shared);
+        tokio::spawn(async move { json(&shared, "/api/jump", Some(body)).await })
+    };
+    let cancel = loop {
+        if let Some(cancel) = shared.running.get("slow") {
+            break cancel;
+        }
+        assert!(!slow.is_finished(), "the question was too fast for this test");
+        tokio::task::yield_now().await;
+    };
+    shared.stopping.send_replace(true);
+    assert_eq!(slow.await.unwrap().1["code"], "cancelled");
+    assert!(cancel.check().is_err());
+}
+
+#[tokio::test]
+async fn a_worker_survives_a_mistake() {
+    let (folder, _shared) = with_recording(10).await;
+    let session = Session::open(&folder.path().join("count.hsr"), &Sources::default()).unwrap();
+    let worker = Worker::start("test", Arc::new(session)).unwrap();
+    let result =
+        worker.run(hs_query::Cancel::default(), |_, _, _| -> Result<(), _> { panic!("a mistake") }).await;
+    assert_eq!(result.unwrap_err().code, ErrorCode::Internal);
+    let work = |session: &Session, timeline: &mut hs_query::Timeline<'_>, cancel: &hs_query::Cancel| {
+        session.state(timeline, 3, cancel)
+    };
+    assert_eq!(worker.run(hs_query::Cancel::default(), work).await.unwrap().tick, 3);
 }

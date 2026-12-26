@@ -231,3 +231,38 @@ fn code_has_a_limit() {
     assert!(matches!(engine.run(&mut machine, u64::MAX), Exit::Trapped(_)));
     assert!(engine.compiled() < 2);
 }
+
+/// The largest depth in parts of a run, compared with a look at every tick.
+#[test]
+fn the_deepest_call() {
+    let text = r#"(module (func $f (export "f") (param $n i32) (local $i i32)
+        (if (i32.eqz (local.get $n)) (then (return)))
+        (loop $next
+            (call $f (i32.shr_u (i32.mul (local.get $n) (local.get $i)) (i32.const 2)))
+            (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 4))))))"#;
+    let module = module(text);
+    let mut engine = Engine::new(&module);
+    for part in [1, 2, 7, 50, 333, 100_000] {
+        let mut fast = started(&module, &[11], Limits::default());
+        let mut slow = fast.clone();
+        let mut depths = Vec::new();
+        loop {
+            let (end, mut found, mut expected) = (fast.tick() + part, 0, slow.depth());
+            let exit = engine.run_deepest(&mut fast, end, &mut found);
+            for tick in slow.tick() + 1..=end {
+                let done = slow.run(tick) != Exit::Limit;
+                expected = expected.max(slow.depth());
+                if done {
+                    break;
+                }
+            }
+            assert_eq!(fast.state(), slow.state());
+            assert_eq!(found, expected, "up to tick {end} in parts of {part}");
+            depths.push(found);
+            if exit != Exit::Limit {
+                break;
+            }
+        }
+        assert!(depths.iter().max() > Some(&3));
+    }
+}

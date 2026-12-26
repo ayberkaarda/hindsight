@@ -208,6 +208,17 @@ impl Streams {
     }
 }
 
+/// The path that a replayed call opened, as the program wrote it.
+#[must_use]
+pub fn opened(call: &ReplayedCall<'_>) -> Option<String> {
+    if call.function()? != (MODULE, "path_open") || call.event.results != [0] {
+        return None;
+    }
+    let [_, _, path, length, ..] = *call.arguments(9) else { return None };
+    let path = call.memory(path as u32, (length as u32).min(4096))?;
+    Some(String::from_utf8_lossy(path).into_owned())
+}
+
 fn written(call: &ReplayedCall<'_>, buffers: u32, count: u32) -> Option<Vec<u8>> {
     let list = call.memory(buffers, count.checked_mul(8)?)?;
     // The last write of the call is the number of written bytes. In a file

@@ -41,3 +41,14 @@ A recording of 5.08 billion instructions. The method and more distances are in [
 | Recording takes at most 1.5 times as long as running | 1.31× |
 | Seek anywhere, 95th percentile at most 100 ms | 76 ms |
 | Last write to 8 bytes, 95th percentile at most 1 s | 687 ms |
+
+## Interface
+
+`node ui/scripts/drag.ts <recording> <sources>` drags the timeline for ten seconds in a headless browser and counts the frames. `events.c` asks for the time a million times.
+
+| Recording | Frames per second | p99 of a frame | States shown per second |
+|---|---|---|---|
+| `events.c`, 607 million instructions, 1,000,002 host calls | 60.0 | 16.8 ms | 47 to 49 |
+| `wordcount.c`, 831 million instructions | 60.1 | 16.8 ms | 61 |
+
+The goal is 60 frames per second with one million host calls. The timeline is drawn once from a profile with a fixed number of parts, so the number of calls does not matter while dragging. The profile takes 0.8 s for `events.c` and 0.07 s for `wordcount.c`. The number of states depends on what else the computer does: with other programs using most of the processor it fell to between 4 and 38 in a second, still with 60 frames. A headless browser draws without a graphics card, so this says little about slow displays.

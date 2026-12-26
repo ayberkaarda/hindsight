@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ApiError } from "../bindings/ApiError.ts";
-import { isMessageKey, type MessageKey } from "../i18n/index.ts";
+import type { MessageKey } from "../i18n/index.ts";
+import { errorShape } from "./shapes.ts";
 
 const storageKey = "hindsight.token";
 
@@ -29,19 +30,25 @@ export class RequestError extends Error {
   }
 }
 
-const errorBody = z.object({
-  code: z.enum(["foreign_host", "foreign_origin", "bad_token", "unknown_endpoint", "no_recording"]),
-  messageKey: z.string().refine(isMessageKey),
-  details: z.record(z.string(), z.string()),
-}) satisfies z.ZodType<Omit<ApiError, "messageKey" | "details">>;
-
-/** Asks the server and checks the shape of the answer. */
-export async function get<T>(token: string, path: string, shape: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+/**
+ * Asks the server and checks the shape of the answer. With a body it is sent
+ * as a question. Aborting also ends the work on the server.
+ */
+export async function request<T>(
+  token: string,
+  path: string,
+  shape: z.ZodType<T>,
+  { signal, body: question }: { signal?: AbortSignal | undefined; body?: unknown } = {},
+): Promise<T> {
   let response: Response;
   let body: unknown;
   try {
     response = await fetch(`/api/${path}`, {
-      headers: { authorization: `Bearer ${token}` },
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(question !== undefined && { "content-type": "application/json" }),
+      },
+      ...(question !== undefined && { method: "POST", body: JSON.stringify(question) }),
       ...(signal && { signal }),
     });
   } catch (cause) {
@@ -51,7 +58,7 @@ export async function get<T>(token: string, path: string, shape: z.ZodType<T>, s
   try {
     body = await response.json();
     if (response.ok) return shape.parse(body);
-    const { code, messageKey, details } = errorBody.parse(body);
+    const { code, messageKey, details } = errorShape.parse(body);
     throw new RequestError(code, messageKey, details);
   } catch (cause) {
     if (cause instanceof RequestError || signal?.aborted) throw cause;

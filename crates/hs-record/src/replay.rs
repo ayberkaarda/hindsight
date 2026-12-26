@@ -198,7 +198,22 @@ impl<'r> Replay<'r> {
         tick: u64,
         observe: impl FnMut(&ReplayedCall<'_>) -> io::Result<()>,
     ) -> Result<(), ReplayError> {
-        self.run(tick, &mut (), observe)
+        self.run(tick, &mut (), None, observe)
+    }
+
+    /// The same as [`Self::run_with`], and raises `deepest` to the largest number
+    /// of functions that were being executed at the same time.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::run_with`].
+    pub fn run_deepest(
+        &mut self,
+        tick: u64,
+        deepest: &mut usize,
+        observe: impl FnMut(&ReplayedCall<'_>) -> io::Result<()>,
+    ) -> Result<(), ReplayError> {
+        self.run(tick, &mut (), Some(deepest), observe)
     }
 
     /// The same as [`Self::advance`], and shows every instruction and every
@@ -209,13 +224,14 @@ impl<'r> Replay<'r> {
     ///
     /// As [`Self::advance`].
     pub fn run_probed<P: Probe>(&mut self, tick: u64, probe: &mut P) -> Result<(), ReplayError> {
-        self.run(tick, probe, |_| Ok(()))
+        self.run(tick, probe, None, |_| Ok(()))
     }
 
     fn run<P: Probe>(
         &mut self,
         tick: u64,
         probe: &mut P,
+        mut deepest: Option<&mut usize>,
         mut observe: impl FnMut(&ReplayedCall<'_>) -> io::Result<()>,
     ) -> Result<(), ReplayError> {
         let limit = tick.min(self.recording.end());
@@ -226,6 +242,8 @@ impl<'r> Replay<'r> {
             }
             let stop = if P::ACTIVE {
                 self.program.advance_probed(limit, probe)
+            } else if let Some(deepest) = deepest.as_deref_mut() {
+                self.program.advance_deepest(limit, deepest)
             } else {
                 self.program.advance(limit)
             };

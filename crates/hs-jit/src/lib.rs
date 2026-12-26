@@ -30,7 +30,7 @@ pub use engine::Engine;
 mod interpret {
     use std::sync::Arc;
 
-    use hs_vm::{Exit, Machine, Module};
+    use hs_vm::{Exit, Machine, Module, Probe, Step};
 
     /// Runs machines, here with the interpreter only.
     #[derive(Debug, Clone, Default)]
@@ -71,6 +71,21 @@ mod interpret {
         /// Does the same as [`Machine::run`].
         pub fn run(&mut self, machine: &mut Machine, limit: u64) -> Exit {
             machine.run(limit)
+        }
+
+        /// The same, and raises `deepest` to the largest number of functions
+        /// that were being executed at the same time.
+        pub fn run_deepest(&mut self, machine: &mut Machine, limit: u64, deepest: &mut usize) -> Exit {
+            struct Deepest<'d>(&'d mut usize);
+            impl Probe for Deepest<'_> {
+                fn step(&mut self, step: &Step<'_>) -> bool {
+                    *self.0 = step.depth.max(*self.0);
+                    false
+                }
+            }
+            let exit = machine.run_probed(limit, &mut Deepest(deepest));
+            *deepest = machine.depth().max(*deepest);
+            exit
         }
 
         /// The compiled code of a function as text, if there can be any.

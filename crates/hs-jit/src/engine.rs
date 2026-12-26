@@ -70,6 +70,20 @@ impl Engine {
 
     /// Does the same as [`Machine::run`], with the same state at the end.
     pub fn run(&mut self, machine: &mut Machine, limit: u64) -> Exit {
+        let mut unlimited = usize::MAX;
+        self.run_up_to(machine, limit, &mut unlimited)
+    }
+
+    /// The same, and raises `deepest` to the largest number of functions that
+    /// were being executed at the same time, before or after an instruction.
+    pub fn run_deepest(&mut self, machine: &mut Machine, limit: u64, deepest: &mut usize) -> Exit {
+        *deepest = machine.depth().max(*deepest);
+        let exit = self.run_up_to(machine, limit, deepest);
+        *deepest = machine.depth().max(*deepest);
+        exit
+    }
+
+    fn run_up_to(&mut self, machine: &mut Machine, limit: u64, deepest: &mut usize) -> Exit {
         loop {
             if machine.tick() >= limit {
                 return machine.run(limit);
@@ -77,7 +91,9 @@ impl Engine {
             let Some(parts) = machine.parts() else { return machine.run(limit) };
             let instance = parts.instance;
             let pc = *parts.pc;
-            let Some(code) = self.code(parts.module) else { return machine.run(limit) };
+            let Some(code) = self.code(parts.module) else {
+                return machine.run_probed(limit, &mut Deepest(deepest));
+            };
             let mut entry = code.entry(pc);
             if entry.is_none()
                 && let Some(function) = code.module.function_at(pc)
@@ -90,15 +106,15 @@ impl Engine {
                 // SAFETY: `code` belongs to the module of the parts, `entry` to
                 // the position, and the limit is ahead.
                 #[allow(unsafe_code, reason = "the conditions are checked right here")]
-                let reason = unsafe { enter(parts, entry, limit) };
+                let reason = unsafe { enter(parts, entry, limit, *deepest) };
                 match reason {
                     // Fewer instructions than a block has
-                    Reason::Limit => return machine.run(limit),
+                    Reason::Limit => return machine.run_probed(limit, &mut Deepest(deepest)),
                     Reason::Missing => continue,
                     Reason::Interpret => {}
                 }
             }
-            let mut pause = Pause { code, instance, moved: false };
+            let mut pause = Pause { code, instance, moved: false, deepest: Deepest(deepest) };
             let exit = machine.run_probed(limit, &mut pause);
             if exit != Exit::Limit {
                 return exit;
@@ -121,10 +137,25 @@ struct Pause<'c> {
     code: &'c Code,
     instance: u32,
     moved: bool,
+    deepest: Deepest<'c>,
+}
+
+/// Notes the largest number of functions.
+struct Deepest<'c>(&'c mut usize);
+
+impl Probe for Deepest<'_> {
+    #[inline(always)]
+    fn step(&mut self, step: &Step<'_>) -> bool {
+        if step.depth > *self.0 {
+            *self.0 = step.depth;
+        }
+        false
+    }
 }
 
 impl Probe for Pause<'_> {
     fn step(&mut self, step: &Step<'_>) -> bool {
+        self.deepest.step(step);
         if !self.moved {
             self.moved = true;
             return false;

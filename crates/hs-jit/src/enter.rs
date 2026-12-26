@@ -96,7 +96,10 @@ pub(crate) struct Entry<'c> {
 /// `entry` must describe code made by [`crate::compile`] from the module of the
 /// parts. `start` must be the entry of the instruction at `parts.pc`, and the
 /// limit must not be in the past.
-pub(crate) unsafe fn enter(parts: Parts<'_>, entry: Entry<'_>, limit: u64) -> Reason {
+///
+/// The code also stops at the start of a function with more than `known` called
+/// functions.
+pub(crate) unsafe fn enter(parts: Parts<'_>, entry: Entry<'_>, limit: u64, known: usize) -> Reason {
     let depth = parts.frames.len();
     let deepest = parts.limits.call_depth as usize;
     // The code adds a frame before the function that is called looks at the
@@ -123,7 +126,7 @@ pub(crate) unsafe fn enter(parts: Parts<'_>, entry: Entry<'_>, limit: u64) -> Re
         slots: stack.wrapping_add(*parts.base as usize),
         stack_limit: stack.wrapping_add(parts.limits.stack_slots as usize),
         frames: frames.wrapping_add(depth),
-        frames_limit: frames.wrapping_add(deepest),
+        frames_limit: frames.wrapping_add(deepest.min(known)),
         memory: parts.memory.as_mut_ptr(),
         memory_length: parts.memory.len() as u64,
         written: parts.written.as_mut_ptr(),

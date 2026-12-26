@@ -1,16 +1,16 @@
 //! `hindsight state`, `hindsight memory` and `hindsight find`
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
-use hs_query::{Cancel, Position, Scene, Timeline, Watch, address as address_of, frames, instructions};
-use hs_record::Recording;
-use hs_symbols::{Doubt, Frame, Owner, Place, Symbols, Variable};
+use hs_query::{Cancel, Position, Scene, Timeline, Watch, frames};
+use hs_session::{Call, Direction, Session, SessionError, Sources, Step, Subject, calls, printable};
+use hs_symbols::{Symbols, Variable};
 use hs_vm::{Module, ValType};
 
 use crate::CliError;
-use crate::replay::{open, printable};
+use crate::replay::open;
 
 #[derive(Debug, Args)]
 pub(crate) struct State {
@@ -131,19 +131,19 @@ fn line(text: &str) -> Result<(String, u32), String> {
 }
 
 pub(crate) fn state(options: &State) -> Result<(), CliError> {
-    let recording = open(&options.recording)?;
-    let symbols = symbols(&recording);
-    if options.variables && symbols.is_none() {
-        return Err(no_symbols());
+    let session = session(&options.recording)?;
+    let (recording, symbols) = (session.recording(), session.symbols());
+    if options.variables {
+        session.need_symbols()?;
     }
-    let mut timeline = Timeline::new(&recording);
+    let mut timeline = Timeline::new(recording);
     let replay = timeline.seek(options.at.unwrap_or(recording.end()), &Cancel::default())?;
     let mut text = format!("tick {} of {}\n", replay.tick(), recording.end());
     let module = recording.module();
     let positions = frames(&replay.program);
-    for (number, call) in calls(module, symbols.as_ref(), &positions).iter().enumerate() {
-        text.push_str(&format!("#{number:<3} {}\n", call.describe(module, symbols.as_ref())));
-        if let (true, Some(symbols), Some(frame)) = (options.variables, &symbols, &call.frame) {
+    for (number, call) in calls(module, symbols, &positions).iter().enumerate() {
+        text.push_str(&format!("#{number:<3} {}\n", describe_call(call, module, symbols)));
+        if let (true, Some(symbols), Some(frame)) = (options.variables, symbols, &call.frame) {
             let scene = Scene::new(&replay.program, call.position);
             for variable in scene.address().map(|at| symbols.variables(at, frame, &scene)).unwrap_or_default()
             {
@@ -161,60 +161,22 @@ pub(crate) fn state(options: &State) -> Result<(), CliError> {
     print(&text)
 }
 
-/// The debug information. A program can be used without it.
-fn symbols(recording: &Recording) -> Option<Symbols> {
-    Symbols::new(recording.module_bytes()).unwrap_or_else(|error| {
-        tracing::warn!(%error, "the debug information of the program is damaged");
-        None
-    })
+/// Opens a recording. The text of the source files is not needed here.
+fn session(path: &Path) -> Result<Session, CliError> {
+    Ok(Session::new(open(path)?, &Sources::default()))
 }
 
-fn no_symbols() -> CliError {
-    CliError::Question("the program has no debug information. Compile it with `-g`".to_owned())
-}
-
-/// A function of the source that is being executed.
-struct Call<'a> {
-    position: &'a Position,
-    /// Position of the function in the module on the stack; 0 is the outermost
-    /// one. Inlined functions have the number of the function around them.
-    index: usize,
-    /// Nothing if there is no debug information about the function
-    frame: Option<Frame>,
-}
-
-/// The functions that are being executed, innermost first, with the inlined
-/// ones.
-fn calls<'a>(module: &Module, symbols: Option<&Symbols>, positions: &'a [Position]) -> Vec<Call<'a>> {
-    let mut all = Vec::new();
-    for (index, position) in positions.iter().enumerate().rev() {
-        let frames = symbols.zip(address_of(module, position.pc));
-        let frames = frames.map(|(symbols, address)| symbols.frames(address)).unwrap_or_default();
-        if frames.is_empty() {
-            all.push(Call { position, index, frame: None });
-        }
-        all.extend(frames.into_iter().map(|frame| Call { position, index, frame: Some(frame) }));
-    }
-    all
-}
-
-impl Call<'_> {
-    fn is_inlined(&self) -> bool {
-        self.frame.as_ref().is_some_and(|frame| frame.inlined)
-    }
-
-    /// The function, its line and its instruction.
-    fn describe(&self, module: &Module, symbols: Option<&Symbols>) -> String {
-        let Some((frame, symbols)) = self.frame.as_ref().zip(symbols) else {
-            return place(module, self.position);
-        };
-        let line = frame.line.map(|line| format!("  {}:{}", symbols.file(line.file), line.line));
-        let name = printable(&format!("{}{}", frame.name, line.unwrap_or_default()));
-        if frame.inlined {
-            format!("{name}  inlined")
-        } else {
-            format!("{name}  {}", code(module, self.position))
-        }
+/// The function, its line and its instruction.
+fn describe_call(call: &Call<'_>, module: &Module, symbols: Option<&Symbols>) -> String {
+    let Some((frame, symbols)) = call.frame.as_ref().zip(symbols) else {
+        return place(module, call.position);
+    };
+    let line = frame.line.map(|line| format!("  {}:{}", symbols.file(line.file), line.line));
+    let name = printable(&format!("{}{}", frame.name, line.unwrap_or_default()));
+    if frame.inlined {
+        format!("{name}  inlined")
+    } else {
+        format!("{name}  {}", code(module, call.position))
     }
 }
 
@@ -247,218 +209,83 @@ pub(crate) fn memory(options: &Memory) -> Result<(), CliError> {
 }
 
 pub(crate) fn find(options: &Find) -> Result<(), CliError> {
-    let recording = open(&options.recording)?;
+    let session = session(&options.recording)?;
+    let recording = session.recording();
     let module = recording.module();
-    let symbols = symbols(&recording);
     let cancel = Cancel::default();
-    let mut timeline = Timeline::new(&recording);
+    let mut timeline = Timeline::new(recording);
     let tick = options.after.or(options.before).unwrap_or(recording.end());
+    let forward = options.after.is_some();
 
     let target = &options.target;
     let none = || CliError::Question("nothing was found".to_owned());
-    if target.step {
-        let symbols = symbols.as_ref().ok_or_else(no_symbols)?;
-        let found = match options.after {
-            Some(tick) => timeline.next_line(symbols, tick, &cancel)?,
-            None => timeline.previous_line(symbols, tick, &cancel)?,
+    if target.step || target.caller {
+        let step = match (target.step, forward) {
+            (true, false) => Step::LineBack,
+            (true, true) => Step::Line,
+            (false, false) => Step::OutBack,
+            (false, true) => Step::Out,
         };
-        return show(&mut timeline, Some(symbols), found.ok_or_else(none)?);
-    }
-    // The function whose call the place belongs to
-    let mut variable = None;
-    let watch = if let Some((start, length)) = target.memory {
-        Watch::Memory { memory: 0, start, length }
-    } else if let Some(index) = target.global {
-        Watch::Global(index)
-    } else if let Some(name) = &target.function {
-        let starts = functions(module, name)?.into_iter().map(|index| module.functions()[index].code.start);
-        Watch::Code(starts.collect())
-    } else if let Some(offset) = target.offset {
-        Watch::Code(vec![instruction(module, offset)?])
-    } else if let Some((file, line)) = &target.line {
-        Watch::Code(line_start(module, symbols.as_ref().ok_or_else(no_symbols)?, file, *line)?)
-    } else {
-        let program = &timeline.seek(tick, &cancel)?.program;
-        let positions = frames(program);
-        let none = || CliError::Question(format!("this does not exist at tick {tick}"));
-        if let Some((frame, path)) = &target.variable {
-            let symbols = symbols.as_ref().ok_or_else(no_symbols)?;
-            let calls = calls(module, Some(symbols), &positions);
-            let call = calls.get(*frame as usize).ok_or_else(none)?;
-            let scene = Scene::new(program, call.position);
-            let address = scene.address().unwrap_or_default();
-            let found = symbols.follow(path, address, call.frame.as_ref(), &scene);
-            let found = found.map_err(|error| CliError::Question(error.to_string()))?;
-            eprintln!("{}", describe(&found));
-            if found.doubt == Some(Doubt::Reused) {
-                return Err(CliError::Question(format!(
-                    "it is not certain where {path} is at tick {tick}. Ask at a tick closer to its last use"
-                )));
-            }
-            if let (true, Some(Place::Memory { address, length })) = (found.shared, found.place) {
-                return Err(CliError::Question(format!(
-                    "{path} shares its bytes with other fields. Every write to one of them is found with \
-                     --memory {address:#x}:{length}"
-                )));
-            }
-            let place = found.place.and_then(|place| scene.watch(place, call.index as u32));
-            let place = place.ok_or_else(|| {
-                CliError::Question(format!("{path} is not stored in one place at tick {tick}"))
-            })?;
-            variable = Some((path, call.index as u32, found));
-            place
-        } else if let Some((frame, index)) = target.local {
-            let calls = calls(module, symbols.as_ref(), &positions);
-            let call = calls.get(frame as usize).ok_or_else(none)?;
-            if usize::from(index) >= call.position.locals.len() {
-                return Err(none());
-            }
-            let parameter = index < call.position.parameters;
-            Watch::Local { frame: call.index as u32, index, parameter }
-        } else {
-            let depth = positions.len().checked_sub(1).filter(|depth| *depth > 0).ok_or_else(none)?;
-            Watch::Depth(depth as u32)
+        let found = session.step(&mut timeline, step, &[], tick, &cancel)?;
+        if target.caller {
+            let caller = found.tick.ok_or(SessionError::NoFrame(tick))?;
+            eprintln!("{} segments replayed, {} skipped", found.replayed.len(), found.skipped);
+            return show(&session, &mut timeline, caller);
         }
+        return show(&session, &mut timeline, found.tick.ok_or_else(none)?);
+    }
+    let subject = if let Some((start, length)) = target.memory {
+        Some(Subject::Memory { start, length })
+    } else if let Some(index) = target.global {
+        Some(Subject::Global { index })
+    } else if let Some((frame, path)) = &target.variable {
+        let (frame, path) = (*frame as usize, path.clone());
+        let found = session.variable(&mut timeline, tick, frame, &path, &cancel)?;
+        eprintln!("{}", describe(&found));
+        Some(Subject::Variable { frame, path })
+    } else {
+        target.local.map(|(frame, index)| Subject::Local { frame: frame as usize, index })
     };
-    let answer = match options.after {
+    let answer = if let Some(subject) = subject {
+        let direction = if forward { Direction::Forward } else { Direction::Back };
+        session.ask(&mut timeline, &subject, direction, tick, &cancel)?
+    } else {
+        let code = if let Some(name) = &target.function {
+            functions(module, name)?.into_iter().map(|index| module.functions()[index].code.start).collect()
+        } else if let Some(offset) = target.offset {
+            vec![instruction(module, offset)?]
+        } else if let Some((file, line)) = &target.line {
+            session.line_start(file, *line)?
+        } else {
+            Vec::new()
+        };
+        let watch = Watch::Code(code);
         // A place is a state, and the state at `tick` itself is not after it.
         // A write is an instruction, and the next one is executed at `tick`.
-        Some(tick) if matches!(watch, Watch::Code(_) | Watch::Depth(_)) => {
-            if tick >= recording.end() {
+        match forward {
+            true if tick >= recording.end() => {
                 return Err(CliError::Question("nothing comes after the end of the recording".to_owned()));
             }
-            timeline.first(&watch, tick + 1, &cancel)?
-        }
-        Some(tick) => timeline.first(&watch, tick, &cancel)?,
-        None => timeline.last(&watch, tick, &cancel)?,
-    };
-    eprintln!("{} segments replayed, {} skipped", answer.scanned, answer.skipped);
-    let found = answer.tick.ok_or_else(none)?;
-    if let Some((path, frame, variable)) = variable {
-        belongs(
-            &mut timeline,
-            symbols.as_ref(),
-            path,
-            frame,
-            &variable,
-            (tick, found, options.after.is_some()),
-            &cancel,
-        )?;
-    }
-    show(&mut timeline, symbols.as_ref(), found)
-}
-
-/// Refuses a write to the place of a variable while the place belonged to
-/// something else. `after` tells the direction of the search.
-fn belongs(
-    timeline: &mut Timeline<'_>,
-    symbols: Option<&Symbols>,
-    path: &str,
-    frame: u32,
-    variable: &Variable,
-    (tick, found, after): (u64, u64, bool),
-    cancel: &Cancel,
-) -> Result<(), CliError> {
-    let valid = variable.valid.as_ref();
-    let problem = match variable.owner {
-        Owner::Program => None,
-        // The state in which the write is executed still belongs to the variable.
-        _ if after => {
-            // With optimisation the next variable can begin with this write. The
-            // place must be certain again after it.
-            let left = timeline.is_left(frame, valid, tick..found + 1, cancel)?
-                || (variable.listed
-                    && place_of(timeline, symbols, path, frame, found + 1, cancel)? != variable.place);
-            left.then(|| format!("nothing writes {path} after this tick as long as it is in this place"))
-        }
-        // The value comes from before the call.
-        Owner::Caller => None,
-        Owner::Call => {
-            // A variable with a value has it from the last write, also if that
-            // was before its block. One without a value shows the bytes of
-            // another one.
-            let valid = valid.filter(|_| variable.doubt == Some(Doubt::Unset));
-            timeline
-                .is_left(frame, valid, found + 1..tick, cancel)?
-                .then(|| format!("this call of the function does not write {path} before this tick"))
+            true => session.after(&mut timeline, &watch, tick, &cancel)?.into(),
+            false => timeline.last(&watch, tick, &cancel)?.into(),
         }
     };
-    match problem {
-        Some(problem) => {
-            Err(CliError::Question(format!("{problem}. Something else uses the same place at tick {found}")))
-        }
-        None => Ok(()),
-    }
-}
-
-/// The place of a variable at a tick, if the function still has it for
-/// certain.
-fn place_of(
-    timeline: &mut Timeline<'_>,
-    symbols: Option<&Symbols>,
-    path: &str,
-    frame: u32,
-    tick: u64,
-    cancel: &Cancel,
-) -> Result<Option<Place>, CliError> {
-    let program = &timeline.seek(tick, cancel)?.program;
-    let positions = frames(program);
-    let calls = calls(program.module(), symbols, &positions);
-    let mut calls = calls.iter().filter(|call| call.index == frame as usize);
-    Ok(calls.find_map(|call| {
-        let scene = Scene::new(program, call.position);
-        let found = symbols?.follow(path, scene.address()?, call.frame.as_ref(), &scene);
-        found.ok().filter(|found| found.doubt != Some(Doubt::Reused))?.place
-    }))
+    eprintln!("{} segments replayed, {} skipped", answer.replayed.len(), answer.skipped);
+    show(&session, &mut timeline, answer.tick.ok_or_else(none)?)
 }
 
 /// Shows where the program is at a tick.
-fn show(timeline: &mut Timeline<'_>, symbols: Option<&Symbols>, tick: u64) -> Result<(), CliError> {
-    let module = timeline.recording().module();
+fn show(session: &Session, timeline: &mut Timeline<'_>, tick: u64) -> Result<(), CliError> {
+    let module = session.recording().module();
     let positions = frames(&timeline.seek(tick, &Cancel::default())?.program);
     let innermost = positions.last().into_iter();
-    let calls = innermost.flat_map(|position| calls(module, symbols, std::slice::from_ref(position)));
+    let calls =
+        innermost.flat_map(|position| calls(module, session.symbols(), std::slice::from_ref(position)));
     let mut text = format!("tick {tick}\n");
     for call in calls {
-        text.push_str(&format!("{}\n", call.describe(module, symbols)));
+        text.push_str(&format!("{}\n", describe_call(&call, module, session.symbols())));
     }
     print(&text)
-}
-
-/// The first instructions of a source line.
-fn line_start(module: &Module, symbols: &Symbols, file: &str, line: u32) -> Result<Vec<u32>, CliError> {
-    let wanted: Vec<_> = file.split(['/', '\\']).collect();
-    let matches = |path: &str| path.split('/').collect::<Vec<_>>().ends_with(&wanted);
-    let files = symbols.files().iter().enumerate().filter(|(_, path)| matches(path));
-    let mut files: Vec<_> = files.map(|(number, path)| (number as u32, path)).collect();
-    // The complete path of a file can be the end of another one.
-    if let Some(exact) = files.iter().find(|(_, path)| path.split('/').eq(wanted.iter().copied())).copied() {
-        files = vec![exact];
-    }
-    let number = match files[..] {
-        [(number, _)] => number,
-        [] => return Err(CliError::Question(format!("no source file of the program is called {file}"))),
-        _ => {
-            let shown: Vec<_> =
-                files.iter().take(8).map(|(_, path)| format!("\n  {}", printable(path))).collect();
-            let count = files.len();
-            return Err(CliError::Question(format!(
-                "{count} source files are called {file}:{}",
-                shown.concat()
-            )));
-        }
-    };
-    let code = instructions(module, &symbols.line_code(number, line));
-    if code.is_empty() {
-        let near: Vec<_> = symbols.near_lines(number, line).iter().flatten().map(u32::to_string).collect();
-        let near = if near.is_empty() {
-            "The file has no code".to_owned()
-        } else {
-            format!("The nearest lines with code: {}", near.join(" and "))
-        };
-        return Err(CliError::Question(format!("line {line} of {file} has no code. {near}")));
-    }
-    Ok(code)
 }
 
 fn print(text: &str) -> Result<(), CliError> {
