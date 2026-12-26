@@ -322,6 +322,7 @@
   "say.return": "{function} işlevine dönüyor.",
   "say.bytes": "{count} bayt",
   "about.opened": "{name}, salt okunur açıldı",
+  "about.trappedOnly": "Program çöktü",
   "about.trapped": "Program çöktü: {place}",
   "about.returned": "Program sonuna kadar çalıştı",
   "about.exited": "Program {code} koduyla bitti",

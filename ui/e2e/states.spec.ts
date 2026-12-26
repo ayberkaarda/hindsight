@@ -32,7 +32,23 @@ const scenes: Scene[] = [
       await expect(page.getByRole("heading", { name: texts["loading.title"] })).toBeVisible();
     },
   },
-  { name: "about the recording", recording: "demo" },
+  {
+    name: "about the recording",
+    recording: "demo",
+    prepare: async (page) => {
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText(/find\(\)/);
+    },
+  },
+  {
+    name: "about the recording without its last state",
+    recording: "demo",
+    prepare: async (page, texts) => {
+      await page.route("**/api/state*", () => undefined);
+      await page.reload();
+      await expect(page.getByText(texts["about.private"])).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText(texts["about.trappedOnly"]);
+    },
+  },
   { name: "the crash", recording: "demo", prepare: toCrash },
   {
     name: "an answer",
