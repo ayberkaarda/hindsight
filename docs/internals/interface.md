@@ -2,9 +2,9 @@
 
 `hs-session` answers everything that a debugger shows: calls, variables, steps, questions. The command line, the web interface and the debug adapter only present its answers, so they cannot disagree.
 
-![The crash of the example: the timeline, the source line and the damaged pointer](../images/crash.png)
+![The crash of the example: the timeline, the source line and the damaged pointer](../images/en/02-crash.png)
 
-![An answer: the line that wrote the bytes, before and after the write](../images/origin.png)
+![An answer: the line that wrote the bytes, before and after the write](../images/en/03-answer.png)
 
 ## Server
 
