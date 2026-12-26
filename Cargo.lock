@@ -762,7 +762,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hs-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "hs-dap",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "hs-dap"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hs-query",
  "hs-record",
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "hs-diff"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "arbitrary",
  "hs-jit",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "hs-jit"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hs-vm",
  "iced-x86",
@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "hs-query"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hs-record",
  "hs-symbols",
@@ -837,7 +837,7 @@ dependencies = [
 
 [[package]]
 name = "hs-record"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "hs-jit",
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "hs-server"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "getrandom",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "hs-session"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hs-jit",
  "hs-query",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "hs-symbols"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gimli 0.34.1",
  "rustc-demangle",
@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "hs-vm"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hs-jit",
  "insta",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "hs-wasi"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "getrandom",
  "hs-record",

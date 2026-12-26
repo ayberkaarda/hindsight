@@ -2,7 +2,7 @@
   "name": "hindsight-debug",
   "displayName": "Hindsight",
   "description": "Debug recordings of WebAssembly programs, forwards and backwards",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "publisher": "ayberkaarda",
   "license": "Apache-2.0",
   "repository": { "type": "git", "url": "https://github.com/ayberkaarda/hindsight.git", "directory": "editors/vscode" },
