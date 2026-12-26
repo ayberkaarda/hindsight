@@ -42,6 +42,27 @@ A recording of 5.08 billion instructions. The method and more distances are in [
 | Seek anywhere, 95th percentile at most 100 ms | 76 ms |
 | Last write to 8 bytes, 95th percentile at most 1 s | 687 ms |
 
+## Size of the file
+
+Each program of the speed table was recorded for one to one and a half minutes, on 2026-12-26 and with other programs running, so the time and with it the size of a minute is less exact than the size of the file.
+
+```sh
+hindsight record guests/rust/target/wasm32-wasip1/release/kernels.wasm sieve 12600
+```
+
+| Program | Rounds | Seconds | Billion instructions | File, MB | MB in a minute |
+|---|---:|---:|---:|---:|---:|
+| sieve | 12600 | 99.6 | 344 | 384 | 231 |
+| planets | 2550 | 92.8 | 190 | 9.6 | 6 |
+| matrices | 25000 | 60.3 | 307 | 27.9 | 28 |
+| calls | 78000 | 65.0 | 110 | 2.5 | 2 |
+| words | 14400 | 55.8 | 219 | 220 | 236 |
+| sort | 5400 | 104.1 | 198 | 6357 | 3664 |
+
+**The goal of at most 100 MB for a minute was missed:** the median is 129 MB. The size follows from how much of the memory changes between two snapshots. `sort` fills its memory with new random numbers, which cannot be compressed. Higher levels of compression were tried on shorter runs. They saved at most 12 % for `sieve` and `words` and nothing for `sort`. Fewer snapshots would make the file smaller and miss the goal for the seek instead.
+
+A long recording stays usable: in the one of `words`, showing the calls in the middle of 219 billion instructions took 0.4 s with the start of the program. Verifying all its 4,381 segments took 2 min 15 s.
+
 ## Interface
 
 `node ui/scripts/drag.ts <recording> <sources>` drags the timeline for ten seconds in a headless browser and counts the frames. `events.c` asks for the time a million times.
