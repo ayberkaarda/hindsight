@@ -54,6 +54,10 @@ types-check:
 shipped:
     node ui/scripts/shipped.mjs
 
+# Build the archive for this system and the editor extension into target/package.
+package: _frontend guests
+    node scripts/package.mjs
+
 # Licences, advisories and sources.
 deny:
     cargo deny --locked check
