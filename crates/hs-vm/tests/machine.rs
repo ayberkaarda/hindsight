@@ -285,3 +285,19 @@ fn a_segment_that_does_not_fit_stays_usable() {
         assert_eq!(machine.results(1), [99]);
     }
 }
+
+/// Four gigabytes are the end, also if the limit of the store is higher.
+#[test]
+fn a_memory_never_has_more_than_65536_pages() {
+    let text = "(module (memory 1) (func (export \"f\") (param i32) (result i32)
+        (memory.grow (local.get 0))))";
+    let limits = Limits { memory_pages: 100_000, ..Limits::default() };
+    let mut machine = started(text, "f", &[65_536], limits);
+    assert_eq!(machine.run(u64::MAX), Exit::Finished);
+    assert_eq!(machine.results(1), [u64::from(u32::MAX)]);
+    let memory = machine.store.memory(0).unwrap();
+    assert_eq!(memory.pages(), 1);
+    let mut store = Store::new(limits);
+    let ty = MemoryType { initial: 65_537, maximum: None };
+    assert_eq!(store.add_memory(ty), Err(LinkError::Limit("memory")));
+}

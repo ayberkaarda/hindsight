@@ -7,6 +7,8 @@ use crate::module::MemoryType;
 pub const WASM_PAGE: usize = 1 << 16;
 /// Size of the pages in which changes are tracked and stored.
 pub const TRACKED_PAGE: usize = 1 << 12;
+/// Pages that 32-bit addresses can reach.
+pub(crate) const MOST_PAGES: u32 = 1 << 16;
 const SHIFT: u32 = TRACKED_PAGE.trailing_zeros();
 
 /// The memory of a program.
@@ -31,6 +33,11 @@ impl Memory {
         MemoryType { initial: self.pages(), maximum: self.maximum }
     }
 
+    /// The largest size that this memory can have.
+    pub(crate) fn most_pages(&self) -> u32 {
+        self.maximum.map_or(MOST_PAGES, |maximum| maximum.min(MOST_PAGES))
+    }
+
     /// All bytes.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
@@ -48,7 +55,7 @@ impl Memory {
     pub(crate) fn grow(&mut self, pages: u32, free: &mut u32) -> Option<u32> {
         let old = self.pages();
         let new = old.checked_add(pages)?;
-        if self.maximum.is_some_and(|maximum| new > maximum) {
+        if new > self.most_pages() {
             return None;
         }
         *free = free.checked_sub(pages)?;

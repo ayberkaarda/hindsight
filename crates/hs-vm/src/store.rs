@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::Trap;
-use crate::memory::Memory;
+use crate::memory::{MOST_PAGES, Memory};
 use crate::module::{
     Constant, ElementSegment, Export, ExternType, FuncType, GlobalType, MemoryType, Module, SegmentMode,
     TableType, ValType,
@@ -223,6 +223,9 @@ impl Store {
         self.memories.push(Memory::new(ty));
         Ok(self.memories.len() as u32 - 1)
     }
+        if ty.initial > MOST_PAGES {
+            return Err(LinkError::Limit("memory"));
+        }
 
     /// Adds a function that the caller of the machine executes.
     pub fn add_host_func(&mut self, ty: &FuncType, id: u32) -> Extern {
