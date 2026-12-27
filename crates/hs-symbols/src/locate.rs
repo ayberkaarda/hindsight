@@ -286,6 +286,9 @@ impl Symbols {
         if (0..=MOST_OPERATIONS).all(|_| matches!(operations.next(), Ok(Some(_)))) {
             return missing(Missing::Unsupported);
         }
+        if self.is_unclear(entry.unit, &expression) {
+            return missing(Missing::Unsupported);
+        }
         // A list of locations is exact.
         if whole && scope.is_some_and(|scope| scope.declared_later) {
             return missing(Missing::NotDeclared);
@@ -333,6 +336,19 @@ impl Symbols {
             }
             Err(reason) => missing(reason),
         }
+    }
+
+    /// Whether an expression may give the address of a variable or its value.
+    /// Before version 4 of DWARF it looks the same. Only a place in the frame
+    /// and a fixed address are certain.
+    fn is_unclear(&self, unit: usize, expression: &Expression<Reader>) -> bool {
+        let encoding = self.units[unit].encoding();
+        let mut operations = expression.clone().operations(encoding);
+        encoding.version < 4
+            && !matches!(
+                [operations.next(), operations.next()],
+                [Ok(Some(Operation::FrameOffset { .. } | Operation::Address { .. })), Ok(None)]
+            )
     }
 
     /// Whether the function has certainly written a variable on its frame.
@@ -447,11 +463,14 @@ impl Symbols {
         let Some(AttributeValue::Exprloc(expression)) = die.attr_value(dw::DW_AT_frame_base) else {
             return Err(Missing::Unsupported);
         };
-        let mut operations = expression.operations(self.units[function.unit].encoding());
+        let encoding = self.units[function.unit].encoding();
+        let mut operations = expression.operations(encoding);
         match [operations.next(), operations.next(), operations.next()] {
             [Ok(Some(Operation::WasmLocal { index })), Ok(Some(Operation::StackValue)), Ok(None)] => {
                 Ok(index)
             }
+            // Older versions have no word for a value.
+            [Ok(Some(Operation::WasmLocal { index })), Ok(None), _] if encoding.version < 4 => Ok(index),
             _ => Err(Missing::Unsupported),
         }
     }

@@ -249,9 +249,19 @@ impl Question<'_> {
             Some(value) => value.udata_value(),
         };
         let bits = number(dw::DW_AT_bit_size).map(|size| {
-            let first = number(dw::DW_AT_data_bit_offset).unwrap_or(0);
-            offset = Some(first / 8);
-            (first % 8, size)
+            let first = match die.attr_value(dw::DW_AT_bit_offset) {
+                None => Some(number(dw::DW_AT_data_bit_offset).unwrap_or(0)),
+                Some(value) => (|| {
+                    // Before version 4: the distance from the highest bit of a
+                    // number of this size
+                    let bytes = number(dw::DW_AT_byte_size).or_else(|| self.size(self.type_of(member)?))?;
+                    let highest = offset?.checked_add(bytes)?.checked_mul(8)?;
+                    let distance = value.sdata_value()?.checked_add(i64::try_from(size).ok()?)?;
+                    highest.checked_add_signed(distance.checked_neg()?)
+                })(),
+            };
+            offset = first.map(|first| first / 8);
+            (first.unwrap_or(0) % 8, size)
         });
         Some(Field { name: self.name(member).unwrap_or_default(), ty: self.type_of(member)?, offset, bits })
     }

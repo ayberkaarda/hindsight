@@ -62,5 +62,6 @@ The path is followed at the moment of the question. If `account` itself changes 
 ## Limits
 
 - DWARF in separate files is not read.
+- Before version 4, DWARF does not say whether an expression gives the address of a variable or its value. So with `-gdwarf-2` or `-gdwarf-3` only variables with a place in the frame or at a fixed address have a value. These are most variables without optimisation and few with it. Lines and functions are complete.
 - C++ is not tested. Its base classes are not shown.
 - Values of `HashMap` and other collections besides `Vec` are shown as the structures they consist of.
