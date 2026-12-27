@@ -8,7 +8,7 @@ An internal instruction has 12 bytes: the operation, three slot numbers `d`, `a`
 
 The lowering saves instructions in three ways:
 
-- `local.get` and constants write nothing. The instruction that uses the value reads the local directly or carries the constant. Before a local changes, and at the start of a block, waiting values are written to their slots.
+- `local.get` and constants write nothing. The instruction that uses the value reads the local directly or carries the constant. Before a local changes, and at the start of a block, waiting values are written to their slots. A write to a local always has an instruction, also `local.set 0 (local.get 0)`, because a search must find it.
 - A comparison right before a conditional branch becomes part of the branch.
 - An operation with a small constant has a form with an immediate value.
 

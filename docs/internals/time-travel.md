@@ -29,7 +29,7 @@ A search has a condition: a write to a range of bytes, to a global or to a local
 | Back to the caller | fewer calls than now |
 | One step back over a call | at most as many calls as now |
 
-A write counts even if the value stays the same. Bytes written by a host function belong to the instruction that called it. The parameters of a function are written by its call, and its first instruction sets the other locals to zero, so every value of a local has an origin.
+A write counts even if the value stays the same, also when a local is set to itself. Bytes written by a host function belong to the instruction that called it. The parameters of a function are written by its call, and its first instruction sets the other locals to zero, so every value of a local has an origin.
 
 The probe is a type parameter of the interpreter. Without a probe the compiler removes it.
 

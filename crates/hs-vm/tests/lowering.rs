@@ -77,6 +77,18 @@ fn memory_and_calls() {
     ));
 }
 
+/// A write that keeps the value is a write, so it needs an instruction.
+#[test]
+fn a_local_can_be_written_to_itself() {
+    insta::assert_snapshot!(listing(
+        "(func $keep (param $a i32) (result i32)
+           (local.set $a (local.get $a))
+           (local.get $a)
+           (local.tee $a (local.get $a))
+           (i32.add))"
+    ));
+}
+
 #[test]
 fn constants_of_different_value_look_different() {
     insta::assert_snapshot!(listing(

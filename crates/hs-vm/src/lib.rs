@@ -11,7 +11,7 @@
 
 /// Changes with every change of the lowering or of the state, because ticks and
 /// saved states of older recordings would mean something else then.
-pub const ENGINE_VERSION: u32 = 1;
+pub const ENGINE_VERSION: u32 = 2;
 
 mod instr;
 mod lower;

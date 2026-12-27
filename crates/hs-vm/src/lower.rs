@@ -277,6 +277,8 @@ impl Lowering<'_> {
     fn write_local(&mut self, local: u16, popped: Popped) -> Result<()> {
         let (operand, own) = popped;
         if operand == Operand::Local(local) {
+            // The value stays the same, but a search must find the write.
+            self.emit(Op::Copy, local, local, 0, 0);
             return Ok(());
         }
         let waiting: Vec<_> =

@@ -1,0 +1,10 @@
+---
+source: crates/hs-vm/tests/lowering.rs
+expression: "listing(\"(func $keep (param $a i32) (result i32)\n           (local.set $a (local.get $a))\n           (local.get $a)\n           (local.tee $a (local.get $a))\n           (i32.add))\")"
+---
+function 0 keep
+    0 0x001e  enter params=1 slots=3
+    1 0x0020  s0 = s0
+    2 0x0026  s0 = s0
+    3 0x0028  s1 = i32.add s0, s0
+    4 0x0029  return s1
