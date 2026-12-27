@@ -162,6 +162,24 @@ test("the internals show one tick at a time", async ({ page, serve }) => {
   await expect(page.getByText(wrong)).toBeVisible();
 });
 
+test("keys without a use on the first page stay with the browser", async ({ page, serve }) => {
+  await page.setViewportSize({ width: 800, height: 400 });
+  await page.goto(await serve("demo"));
+  await expect(title(page)).toHaveText(/find\(\)/);
+  const top = () => page.evaluate(() => scrollY);
+  await page.keyboard.press("End");
+  await expect.poll(top).toBeGreaterThan(0);
+  await page.keyboard.press("Home");
+  await expect.poll(top).toBe(0);
+  /** Whether the page keeps a key from the browser */
+  const taken = (key: string) =>
+    page.evaluate((key) => !document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })), key);
+  expect(await taken("F5")).toBe(false);
+  await page.getByRole("button", { name: "Go to the crash" }).click();
+  await expect(tick(page)).toBeVisible();
+  expect(await taken("F5")).toBe(true);
+});
+
 test("the first page tells what failed and tries again", async ({ page, serve }) => {
   await fail(page, "profile*");
   await page.goto(await serve("demo"));
