@@ -76,3 +76,12 @@ fn memory_and_calls() {
            (i32.add (call $store (local.get $at)) (call $store (i32.const 64))))"
     ));
 }
+
+#[test]
+fn constants_of_different_value_look_different() {
+    insta::assert_snapshot!(listing(
+        "(func $constants (result i64 i64 i32 i32 i64 f32)
+           (i64.const 0xffffffff) (i64.const -1) (i32.const -1) (i32.const 7)
+           (i64.const 0x100000000) (f32.const -0))"
+    ));
+}

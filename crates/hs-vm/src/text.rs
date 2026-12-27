@@ -22,6 +22,9 @@ impl fmt::Display for Instr {
                 Op::Enter => write!(f, "enter params={a} slots={imm}"),
                 Op::Copy => write!(f, "s{d} = s{a}"),
                 Op::CopyMany => write!(f, "s{d}.. = s{a}.. count={b}"),
+                // The same bits with zeros or with ones in the upper half: -1
+                // is the 64-bit number, 0xffffffff the 32-bit one.
+                Op::Const32 if signed < 0 => write!(f, "s{d} = {imm:#x}"),
                 Op::Const32 | Op::Const64 => write!(f, "s{d} = {signed}"),
                 Op::ConstPool => write!(f, "s{d} = pool[{imm}]"),
                 Op::Select => write!(f, "s{d} = select s{imm} ? s{a} : s{b}"),
