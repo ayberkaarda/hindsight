@@ -38,7 +38,7 @@ A slot number has 16 bits, and the stack has 65,536 slots behind its limit. `ent
 ## Determinism
 
 - WebAssembly leaves the bits of a computed NaN open. Here every computed NaN is the canonical one: `0x7fc00000` or `0x7ff8000000000000`.
-- Limits of memory, tables, stack and call depth are fixed numbers. They count all instances together and do not depend on the computer.
+- Limits of memory, tables, stack and call depth are fixed numbers. They count all instances together and do not depend on the computer. A memory never has more than 65,536 pages, and a store has at most 1,000 instances and 1,000 tables, so every state can be read from a file again.
 - Time, random numbers and files do not exist inside the machine.
 
 ## Hostile modules
