@@ -47,6 +47,23 @@ describe("the list of variables", () => {
     expect(findRow(list, "list[3]")?.head).toBe("0");
   });
 
+  it("does not take a part of a hidden variable for the visible one", () => {
+    const part = (text: string, subject: VariableView["subject"]) => [{ name: "x", subject, value: value(text) }];
+    const list = [
+      variable("a", value("{x: 1}", part("1", null), "other"), { hidden: true, subject: null }),
+      variable("a", value("{x: 9}", part("9", { kind: "variable", frame: 0, path: "a.x" }), "other")),
+    ];
+    const rows = rowsOf(list);
+    expect(rows.map(({ label, hidden }) => [label, hidden])).toEqual([
+      ["a", true],
+      ["a.x", true],
+      ["a", false],
+      ["a.x", false],
+    ]);
+    expect(choose(rows, "a.x", null)).toMatchObject({ head: "9", subject: { path: "a.x" } });
+    expect(findRow(list, "a.x")?.head).toBe("9");
+  });
+
   it("reads the letters in an address outside of the memory", () => {
     const [row] = rowsOf([variable("n", value("0x63746f62 -> <outside of the memory>"))]);
     expect(row).toMatchObject({ head: "0x63746f62", outside: true, text: "botc", target: null });

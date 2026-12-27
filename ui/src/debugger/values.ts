@@ -81,7 +81,8 @@ export function rowsOf(variables: readonly VariableView[], folds: Readonly<Recor
     for (const part of parts) {
       const label = partLabel(row.label, pointer, part);
       const { subject } = part;
-      add({ label, ty: null, doubt: null, hidden: false, subject, place: null, depth: row.depth + 1 }, part.value);
+      const { hidden } = row;
+      add({ label, ty: null, doubt: null, hidden, subject, place: null, depth: row.depth + 1 }, part.value);
     }
   };
   // What the function computes is more interesting than what it was given.
