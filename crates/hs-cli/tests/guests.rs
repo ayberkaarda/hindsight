@@ -4,9 +4,12 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test stops at the first surprise")]
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use tempfile::TempDir;
 
@@ -459,5 +462,30 @@ fn both_engines_write_the_same_file() {
             let verified = run(&[&["replay", &files[0]], options].concat(), "");
             assert!(verified.status.success(), "{}", String::from_utf8_lossy(&verified.stderr));
         }
+    }
+}
+
+/// The interface can also show it, but the terminal is where the mistake was
+/// made.
+#[test]
+fn serve_names_what_it_cannot_open() {
+    let mut server = Command::new(env!("CARGO_BIN_EXE_hindsight"))
+        .args(["serve", "no-file.hsr", "--source", "no-folder"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The server goes on, so its messages have no end.
+    let lines = BufReader::new(server.stderr.take().unwrap()).lines();
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || lines.map_while(Result::ok).try_for_each(|line| send.send(line)));
+    let messages: Vec<_> =
+        std::iter::from_fn(|| receive.recv_timeout(Duration::from_secs(10)).ok()).take(3).collect();
+    server.kill().unwrap();
+    server.wait().unwrap();
+    for name in ["no-file.hsr", "no-folder"] {
+        let message = messages.iter().find(|line| line.contains(name));
+        // The system says it in its own language, but always with this number.
+        assert!(message.is_some_and(|line| line.contains("(os error 2)")), "{name}: {messages:?}");
     }
 }

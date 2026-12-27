@@ -19,7 +19,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::middleware;
-use hs_session::{Session, Sources};
+use hs_session::{Session, Sources, printable};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -147,7 +147,8 @@ fn open(
     let (send, receive) = watch::channel(None);
     tokio::task::spawn_blocking(move || {
         let result = Session::open(&path, &sources).map_err(|error| {
-            tracing::error!(%error, "the recording cannot be opened");
+            let (path, cause) = (path.display().to_string(), error::complete(&error));
+            tracing::error!("{} cannot be opened: {}", printable(&path), printable(&cause));
             ApiError::from(&error)
         });
         let result = result.and_then(|session| {
