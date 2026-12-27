@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn the_first_instruction_of_many_ranges() {
         let set = "(local.set 0 (i32.const 5))";
-        let text = format!("(module (func (param i32) {0}) (func (param i32) {0}))", set.repeat(60_000));
+        let text = format!("(module (func (param i32) {0}) (func (param i32) {0}))", set.repeat(120_000));
         let module = Module::new(&wat::parse_str(text).unwrap()).unwrap();
         let all: Vec<_> = module.functions().iter().flat_map(|function| function.code.clone()).collect();
         let start = std::time::Instant::now();
