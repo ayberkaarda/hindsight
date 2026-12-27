@@ -175,11 +175,11 @@ Aynı sayfa telefon genişliğinde, o boyuttaki bir tarayıcı penceresinde.
 **Örnekle deneyin.**
 
 1. Windows ya da Linux arşivini [son sürümden](https://github.com/ayberkaarda/hindsight/releases/latest) indirip açın. Programlar imzalı değil, bu yüzden Windows uyarı gösterebilir. Linux sürümü glibc 2.39 ya da yenisini ister (Ubuntu 24.04).
-2. Klasörün içinde, çöken örneği kaydedin ve kaydı açın. Linux'ta `./hindsight` yazın.
+2. Klasörün içinde, çöken örneği kaydedin ve kaydı açın. Komutlar PowerShell'de ve Linux'ta aynıdır; eski Windows komut isteminde `./` olmadan `hindsight` yazın.
 
 ```sh
-hindsight record example/ledger.wasm
-hindsight serve ledger.hsr --source example
+./hindsight record example/ledger.wasm
+./hindsight serve ledger.hsr --source example
 ```
 
 3. Yazdırılan adresi tarayıcıda açıp çöküşe gidin. `account->next` artık bir adres değil. *Değişkenler* altında `account` satırını açın ve `next` değerini kimin yazdığını sorun. Yanıt 19. satırdır: etiketi, boyutuna bakmadan kopyalıyor.
@@ -187,17 +187,17 @@ hindsight serve ledger.hsr --source example
 Aynısı komut satırında:
 
 ```console
-$ hindsight state ledger.hsr --variables
+$ ./hindsight state ledger.hsr --variables
 #0   largest_gap  ledger.c:38  0x502  s8 = i64.load [s8 + 16]
        account: struct account * = 0x11080 -> {label: "travel expen", next: 0x21736573 -> <outside of the memory>, ...
-$ hindsight find ledger.hsr --variable "account->next"
+$ ./hindsight find ledger.hsr --variable "account->next"
 tick 1082
 set_label  ledger.c:19  0x5bf  i32.store8 [s6 + 0], s5
 ```
 
 ### Kendi programınız
 
-Programlar WASI preview 1 için, hata ayıklama bilgisiyle derlenmiş WebAssembly dosyalarıdır: Rust için `cargo build --target wasm32-wasip1`, C için [WASI SDK](https://github.com/WebAssembly/wasi-sdk) içindeki `clang --target=wasm32-wasip1 -g`.
+Programlar WASI preview 1 için, hata ayıklama bilgisiyle derlenmiş WebAssembly dosyalarıdır: Rust için `cargo build --target wasm32-wasip1`, C için [WASI SDK](https://github.com/WebAssembly/wasi-sdk) içindeki `clang --target=wasm32-wasip1 -g`. Bundan sonraki komutlar, `hindsight` programının PATH üzerinde olduğunu varsayar.
 
 ```sh
 hindsight record --dir ./data::/data --env MODE=test program.wasm argument
