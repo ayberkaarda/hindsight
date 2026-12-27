@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use hs_query::{Cancel, Scene, Timeline, Watch, frames, instructions};
 use hs_record::{Meta, Options, Recording, Replay, record};
-use hs_symbols::{Symbols, Value, Variable};
+use hs_symbols::{Frame, Symbols, Value, Variable};
 use hs_vm::{Limits, Module};
 use hs_wasi::{Config, Wasi};
 use tempfile::TempDir;
@@ -175,6 +175,54 @@ fn rust() {
 fn rust_corners() {
     let paths = ["debug", "release"].map(|level| format!("{RUST}/{level}/corners.wasm"));
     check("rust-corners", "corners.rs", &paths[0], &paths[1]);
+}
+
+/// The functions around each call of `checkpoint` in an example program
+/// written in Rust, with the values that `look` finds in them.
+fn at_checkpoints<T>(name: &str, look: impl Fn(&Symbols, u32, &Frame, &Scene<'_>) -> T) -> Vec<(String, T)> {
+    let (_folder, recording) = recorded(&format!("{RUST}/release/{name}.wasm"));
+    let module = recording.module();
+    let symbols = Symbols::new(recording.module_bytes()).unwrap().unwrap();
+    let is_checkpoint = |pc: &u32| {
+        let frames = hs_query::address(module, *pc).map(|address| symbols.frames(address));
+        frames.is_some_and(|frames| frames.last().is_some_and(|frame| frame.name.ends_with("::checkpoint")))
+    };
+    let start = module.functions().iter().map(|function| function.code.start).filter(is_checkpoint);
+    let watch = Watch::Code(start.collect());
+    let mut timeline = Timeline::new(&recording);
+    let mut all = Vec::new();
+    let mut from = 0;
+    while let Some(tick) = timeline.first(&watch, from, &Cancel::default()).unwrap().tick {
+        from = tick + 1;
+        let program = &timeline.seek(tick, &Cancel::default()).unwrap().program;
+        let positions = frames(program);
+        let scene = Scene::new(program, &positions[positions.len() - 2]);
+        let address = scene.address().unwrap();
+        let frame = &symbols.frames(address)[0];
+        all.push((frame.name.clone(), look(&symbols, address, frame, &scene)));
+    }
+    all
+}
+
+#[test]
+fn variants_that_cannot_exist() {
+    let all = at_checkpoints("never", |symbols, address, frame, scene| {
+        let all = symbols.variables(address, frame, scene).into_iter();
+        all.map(|variable| (variable.name, variable.value.to_string())).collect::<BTreeMap<_, _>>()
+    });
+    let [(_, variables)] = &all[..] else { unreachable!("one call") };
+    for (name, value) in [
+        ("ok", "Ok(7)"),
+        ("err", "Err(8)"),
+        ("none", "None"),
+        ("deep", "Ok(9)"),
+        ("flow", "Continue(4)"),
+        ("text", "Ok(\"text\")"),
+        ("list", "Err([])"),
+        ("only", "One(5)"),
+    ] {
+        assert_eq!(variables[name], value, "{name}");
+    }
 }
 
 /// The addresses of a module are counted from the number of its functions, so

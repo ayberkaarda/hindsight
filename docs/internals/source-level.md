@@ -14,7 +14,7 @@ Several instructions of a module can become one internal instruction. A line who
 
 ## Variables
 
-The place of a variable is a small program for a stack machine. The result is an address, a local or a global of the module, a constant, or several parts at different places. The type then tells how to read the bytes: numbers, characters, pointers, arrays, bit fields, structures, unions and enums. For Rust, the active variant of an enum is chosen by its tag, and `&str`, `String`, slices and `Vec` are shown by their content.
+The place of a variable is a small program for a stack machine. The result is an address, a local or a global of the module, a constant, or several parts at different places. The type then tells how to read the bytes: numbers, characters, pointers, arrays, bit fields, structures, unions and enums. For Rust, the active variant of an enum is chosen by its tag. If the program stores none, it is the only variant that can exist; if several could, there is no value. Also for Rust, `&str`, `String`, slices and `Vec` are shown by their content.
 
 All of this has limits for the depth, the number of items and the length of a text, because a damaged program can contain a list that never ends.
 

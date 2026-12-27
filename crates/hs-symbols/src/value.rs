@@ -516,7 +516,7 @@ impl Question<'_> {
             return Ok(None);
         };
         let die = self.die(*part).ok_or(Missing::Unsupported)?;
-        // An enum with one variant has nothing to decide.
+        // An enum with one possible variant stores nothing about it.
         let active = match die.attr_value(dw::DW_AT_discr) {
             None => None,
             Some(value) => {
@@ -529,28 +529,59 @@ impl Question<'_> {
                 Some((if has_sign { signed(&bytes) } else { unsigned(&bytes) as i128 }, has_sign))
             }
         };
-        let mut other = None;
-        let variants = self.children(*part).ok_or(Missing::Unsupported)?;
-        for (variant, tag) in variants.iter() {
-            if *tag != dw::DW_TAG_variant {
-                continue;
-            }
-            let value = self.die(*variant).and_then(|die| die.attr_value(dw::DW_AT_discr_value));
+        let mut others = Vec::new();
+        let mut found = None;
+        let children = self.children(*part).ok_or(Missing::Unsupported)?;
+        for variant in children.iter().filter(|(_, tag)| *tag == dw::DW_TAG_variant).map(|(child, _)| *child)
+        {
+            let value = self.die(variant).and_then(|die| die.attr_value(dw::DW_AT_discr_value));
             match (active, value) {
                 (Some((active, has_sign)), Some(value)) if constant(&value, has_sign) == Some(active) => {
-                    other = Some(variant);
+                    found = Some(variant);
                     break;
                 }
                 // The variant without a number stands for all other numbers.
-                (_, None) => other = Some(variant),
+                (_, None) => others.push(variant),
                 _ => {}
             }
         }
-        let variant = other.ok_or(Missing::Unsupported)?;
-        let field = self.fields(*variant).and_then(|fields| fields.into_iter().next());
+        // The compiler also lists variants that can never exist, without a
+        // number. More than one possible variant would be a guess.
+        if others.len() > 1 {
+            others.retain(|variant| !self.is_impossible(*variant, 0));
+        }
+        let only = if let [only] = others[..] { Some(only) } else { None };
+        let variant = found.or(only).ok_or(Missing::Unsupported)?;
+        let field = self.fields(variant).and_then(|fields| fields.into_iter().next());
         let field = field.ok_or(Missing::Unsupported)?;
         let start = field.offset.and_then(|start| start.checked_add(offset)).ok_or(Missing::Unsupported)?;
         Ok(Some((field.name, field.ty, start)))
+    }
+
+    /// Whether a type or a variant of Rust certainly has no values: `!`, an enum
+    /// without possible variants, or a structure with a field of such a type.
+    fn is_impossible(&self, ty: Entry, depth: u32) -> bool {
+        if depth > MOST_DEPTH {
+            return false;
+        }
+        let ty = self.plain(ty);
+        match self.tag(ty) {
+            Some(dw::DW_TAG_base_type) => self.name(ty).as_deref() == Some("!"),
+            Some(dw::DW_TAG_structure_type | dw::DW_TAG_variant) => {
+                let Some(children) = self.children(ty) else { return false };
+                children.iter().any(|(child, tag)| match *tag {
+                    dw::DW_TAG_member => {
+                        self.type_of(*child).is_some_and(|ty| self.is_impossible(ty, depth + 1))
+                    }
+                    dw::DW_TAG_variant_part => self.children(*child).is_some_and(|variants| {
+                        let mut variants = variants.iter().filter(|(_, tag)| *tag == dw::DW_TAG_variant);
+                        variants.all(|(variant, _)| self.is_impossible(*variant, depth + 1))
+                    }),
+                    _ => false,
+                })
+            }
+            _ => false,
+        }
     }
 
     /// Text, slices and `Vec` of Rust.
