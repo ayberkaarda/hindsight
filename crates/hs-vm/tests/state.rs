@@ -5,7 +5,7 @@
 use std::sync::{Arc, LazyLock};
 
 use hs_jit::Engine;
-use hs_vm::{Exit, Extern, Limits, Machine, Module, State, Store};
+use hs_vm::{Exit, Extern, GlobalType, Limits, Machine, Module, State, Store, ValType};
 
 const LIMITS: Limits = Limits { memory_pages: 4, table_entries: 20, stack_slots: 300, call_depth: 20 };
 
@@ -178,4 +178,31 @@ fn a_memory_in_a_state_fits_its_type() {
         changed.memory_pages[0] = pages;
         assert_eq!(machine().restore(&changed).is_ok(), fits, "{pages} pages");
     }
+}
+
+/// The entries of an element segment can come from an imported global.
+#[test]
+fn a_restored_machine_has_the_same_element_segments() {
+    let text = r#"(module (import "host" "value" (global externref)) (table 1 externref)
+        (elem $values externref (global.get 0) (ref.null extern))
+        (func (export "f") (result externref)
+            (table.init $values (i32.const 0) (i32.const 0) (i32.const 1))
+            (table.get (i32.const 0))))"#;
+    let module = Arc::new(Module::new(&wat::parse_str(text).unwrap()).unwrap());
+    let start = |value| {
+        let mut store = Store::new(LIMITS);
+        let ty = GlobalType { value: ValType::ExternRef, mutable: false };
+        let global = store.add_global(ty, value).unwrap();
+        let instance = store.instantiate(&module, &[global]).unwrap();
+        let Some(Extern::Func(func)) = store.export(instance, "f") else { panic!("no function") };
+        let mut machine = Machine::new(store);
+        machine.call(func, &[]).unwrap();
+        machine
+    };
+    let (mut one, mut other) = (start(11), start(22));
+    other.restore(&one.state()).unwrap();
+    assert_eq!(one.state(), other.state());
+    assert_eq!((one.run(u64::MAX), one.results(1)), (Exit::Finished, &[11][..]));
+    assert_eq!((other.run(u64::MAX), other.results(1)), (Exit::Finished, &[11][..]));
+    assert_eq!(one.state(), other.state());
 }

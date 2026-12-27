@@ -186,8 +186,13 @@ impl Machine {
             entries -= saved.len() as u32;
         }
         store.free_entries = entries;
+        let mut constants_changed = false;
         for (global, value) in store.globals.iter_mut().zip(&state.globals) {
+            constants_changed |= !global.ty.mutable && global.value != *value;
             global.value = *value;
+        }
+        if constants_changed {
+            store.renew_elements();
         }
         for (index, instance) in store.instances.iter_mut().enumerate() {
             instance.dropped_elements.clone_from(&state.dropped_elements[index]);

@@ -318,14 +318,26 @@ impl Store {
         if let Some(ty) = module.memory {
             instance.memory = Some(self.new_memory(ty)?);
         }
-        let entries = |segment: &ElementSegment| {
-            segment.items.iter().map(|item| self.evaluate(&instance, *item)).collect()
-        };
-        instance.elements = module.elements.iter().map(entries).collect();
+        instance.elements = self.elements(&instance);
         instance.dropped_data = vec![false; module.data.len()];
         self.instances.push(instance);
         self.fill(number, module)?;
         Ok(number)
+    }
+
+    /// The entries of all element segments of an instance.
+    fn elements(&self, instance: &Instance) -> Arc<[Box<[u64]>]> {
+        let entries = |segment: &ElementSegment| {
+            segment.items.iter().map(|item| self.evaluate(instance, *item)).collect()
+        };
+        instance.module.elements.iter().map(entries).collect()
+    }
+
+    /// Makes the element segments again after a constant global has changed.
+    pub(crate) fn renew_elements(&mut self) {
+        for index in 0..self.instances.len() {
+            self.instances[index].elements = self.elements(&self.instances[index]);
+        }
     }
 
     /// Refuses a module before anything of it is created.
