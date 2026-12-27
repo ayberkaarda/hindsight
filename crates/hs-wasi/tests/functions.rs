@@ -4,6 +4,8 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use hs_record::{Guest, Host, Reply};
 use hs_vm::{Extern, Limits, MemoryType, Module, Store};
@@ -30,10 +32,12 @@ const IMPORTS: [(&str, &str); 17] = [
 ];
 
 const FAULT: u16 = 21;
+const INTR: u16 = 27;
 const INVAL: u16 = 28;
 const ISDIR: u16 = 31;
 const LOOP: u16 = 32;
 const NOENT: u16 = 44;
+const NOTDIR: u16 = 54;
 const NOTCAPABLE: u16 = 76;
 
 const CREATE: u64 = 1;
@@ -58,6 +62,13 @@ struct System {
 
 impl System {
     fn new(directories: &[(&Path, &str)]) -> Self {
+        let directories = directories
+            .iter()
+            .map(|(host, guest)| Directory { host: host.into(), guest: (*guest).to_owned() });
+        Self::with(Config { directories: directories.collect(), ..Config::new("test") })
+    }
+
+    fn with(config: Config) -> Self {
         let imports: String = IMPORTS
             .iter()
             .map(|(name, params)| {
@@ -65,18 +76,14 @@ impl System {
             })
             .collect();
         let module = Module::new(&wat::parse_str(format!("(module {imports})")).unwrap()).unwrap();
-        let directories = directories
-            .iter()
-            .map(|(host, guest)| Directory { host: host.into(), guest: (*guest).to_owned() });
         let config = Config {
-            directories: directories.collect(),
             input: Box::new(std::io::empty()),
             output: Box::new(std::io::sink()),
             errors: Box::new(std::io::sink()),
-            ..Config::new("test")
+            ..config
         };
         let mut store = Store::new(Limits::default());
-        let memory = store.add_memory(MemoryType { initial: 400, maximum: None }).unwrap();
+        let memory = store.add_memory(MemoryType { initial: 1100, maximum: None }).unwrap();
         let Extern::Memory(memory) = memory else { panic!("no memory") };
         Self { wasi: Wasi::new(&module, config).unwrap(), store, memory }
     }
@@ -236,6 +243,46 @@ fn a_renamed_directory_stays_open() {
     assert!(folder.path().join("z/b/c").exists());
 }
 
+/// A name with a slash behind it is a directory.
+#[test]
+fn a_slash_at_the_end() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut system = System::new(&[(folder.path(), "/")]);
+    for path in ["new/", "new/."] {
+        assert_eq!(system.open(ROOT, path, CREATE, WRITE, 0), Err(ISDIR), "{path}");
+        assert_eq!(system.open(ROOT, path, 0, READ, 0), Err(NOENT), "{path}");
+    }
+    assert_eq!(system.list(ROOT).unwrap(), [".", ".."]);
+    system.open(ROOT, "file", CREATE, WRITE, 0).unwrap();
+    for (from, to) in [("file", "other/"), ("file", "other/."), ("file/", "other")] {
+        assert_eq!(system.rename(ROOT, from, to), Err(NOTDIR), "{from} to {to}");
+    }
+    assert_eq!(system.open(ROOT, "file/", CREATE, WRITE, 0), Err(NOTDIR));
+    assert_eq!(system.list(ROOT).unwrap(), [".", "..", "file"]);
+    system.at("path_create_directory", ROOT, "folder/").unwrap();
+    system.rename(ROOT, "folder/", "other/").unwrap();
+    system.open(ROOT, "other/", DIRECTORY, READ, 0).unwrap();
+}
+
+/// Windows does not distinguish capital letters, most other systems do.
+#[test]
+fn a_renamed_directory_stays_open_under_another_spelling() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::create_dir_all(folder.path().join("Data/Sub")).unwrap();
+    fs::create_dir(folder.path().join("Database")).unwrap();
+    let mut system = System::new(&[(folder.path(), "/")]);
+    let open = ["Data", "DATA/sub", "Database"].map(|path| system.open(ROOT, path, DIRECTORY, READ, 0));
+    if open[1] == Err(NOENT) {
+        return;
+    }
+    system.rename(ROOT, "data", "moved").unwrap();
+    for (directory, name) in open.into_iter().zip(["moved/a", "moved/Sub/b", "Database/c"]) {
+        let new = name.rsplit('/').next().unwrap();
+        system.at("path_create_directory", directory.unwrap(), new).unwrap();
+        assert!(folder.path().join(name).exists(), "{name}");
+    }
+}
+
 #[test]
 fn appending() {
     let folder = tempfile::tempdir().unwrap();
@@ -281,7 +328,10 @@ fn unusual_requests() {
         assert_eq!(modified.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(), 1);
     }
 
-    assert_eq!(system.call("random_get", &[BUFFER, 17 << 20]), Err(INVAL));
+    assert_eq!(system.call("random_get", &[BUFFER, 64 << 20]), Err(INVAL));
+    // The program cannot get less than it asked for.
+    system.call("random_get", &[BUFFER, 40 << 20]).unwrap();
+    assert_ne!(system.bytes(BUFFER + (40 << 20) - 32, 32), [0; 32]);
     assert_eq!(system.call("random_get", &[u64::from(u32::MAX), 8]), Err(FAULT));
     system.call("random_get", &[BUFFER, 32]).unwrap();
     assert_ne!(system.bytes(BUFFER, 32), [0; 32]);
@@ -290,6 +340,36 @@ fn unusual_requests() {
     assert_eq!(system.call("fd_read", &[file, u64::from(u32::MAX) - 3, 1, RESULT]), Err(FAULT));
     assert_eq!(system.call("fd_read", &[file, LIST, 1 << 30, RESULT]), Err(INVAL));
     assert_eq!(system.call("poll_oneoff", &[LIST, BUFFER, 0, RESULT]), Err(INVAL));
+}
+
+/// A recording has a limit for the separate writes of one call.
+#[test]
+fn many_small_buffers() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("file"), vec![7; 200_000]).unwrap();
+    let mut system = System::new(&[(folder.path(), "/")]);
+    let file = system.open(ROOT, "file", 0, READ, 0).unwrap();
+    // Empty buffers do not count: a result of 0 would be the end of the file.
+    let (list, start, count) = (1 << 20, 8 << 20, 200_000_u32);
+    let buffers = (0..count).flat_map(|index| [start, 0, start + index, 1]);
+    system.put(list, &buffers.flat_map(u32::to_le_bytes).collect::<Vec<_>>());
+    let mut all = 0;
+    for _ in 0..3 {
+        system.call("fd_read", &[file, list, 2 * u64::from(count), RESULT]).unwrap();
+        assert_eq!(system.result(), 65_536);
+        all += system.result();
+    }
+    system.call("fd_read", &[file, list, 2 * u64::from(count), RESULT]).unwrap();
+    assert_eq!(all + system.result(), 200_000);
+    assert!(system.bytes(u64::from(start), 65_536).iter().all(|byte| *byte == 7));
+    assert_eq!(system.bytes(u64::from(start), 65_537)[65_536], 0);
+
+    // The same for events: file 0 is always ready.
+    let mut one = [0; 48];
+    one[8] = 1;
+    system.put(list, &one.repeat(100_000));
+    system.call("poll_oneoff", &[list, u64::from(start), 100_000, RESULT]).unwrap();
+    assert_eq!(system.result(), 65_536);
 }
 
 #[test]
@@ -303,8 +383,27 @@ fn waiting_ends_with_the_first_clock() {
         one[24..32].copy_from_slice(&(milliseconds * 1_000_000).to_le_bytes());
     }
     system.put(LIST, &asked);
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     system.call("poll_oneoff", &[LIST, BUFFER, 2, RESULT]).unwrap();
     assert!((5..4_000).contains(&start.elapsed().as_millis()));
     assert_eq!((system.result(), system.bytes(BUFFER, 8)), (1, &9_u64.to_le_bytes()[..]));
+}
+
+#[test]
+fn waiting_ends_with_the_recording() {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let mut system = System::with(Config { stop: Some(&STOP), ..Config::new("test") });
+    let mut one = [0; 48];
+    one[16] = 1;
+    one[24..32].copy_from_slice(&60_000_000_000_u64.to_le_bytes());
+    system.put(LIST, &one);
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            STOP.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(system.call("poll_oneoff", &[LIST, BUFFER, 1, RESULT]), Err(INTR));
+    });
+    assert!((100..20_000).contains(&start.elapsed().as_millis()));
 }

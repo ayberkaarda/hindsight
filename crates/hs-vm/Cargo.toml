@@ -16,6 +16,7 @@ wasmparser.workspace = true
 [dev-dependencies]
 hs-jit.workspace = true
 insta.workspace = true
+postcard.workspace = true
 wast.workspace = true
 wat.workspace = true
 

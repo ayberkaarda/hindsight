@@ -73,8 +73,25 @@ pub struct Symbols {
     rows: Vec<Row>,
     /// Address ranges of functions, ascending
     functions: Vec<(Range<u32>, Entry)>,
-    /// Variables outside of functions with their names
-    pub(crate) globals: Vec<(String, Entry)>,
+    /// Variables outside of functions
+    pub(crate) globals: Vec<Global>,
+}
+
+/// A variable outside of all functions, or a static of a function of Rust.
+#[derive(Debug)]
+pub(crate) struct Global {
+    /// The name with its modules, like `shop::order::COUNT`
+    pub path: String,
+    /// Where the name without them begins
+    name: usize,
+    pub entry: Entry,
+}
+
+impl Global {
+    /// The name without modules.
+    pub fn name(&self) -> &str {
+        &self.path[self.name..]
+    }
 }
 
 /// Memory for the index in bytes. A few bytes in a file can stand for much
@@ -108,6 +125,9 @@ const LONGEST_NAME: usize = 4_000;
 /// it such a function has no debug information.
 pub(crate) const MOST_RANGES: usize = 2_000_000;
 const MOST_RANGES_OF_ONE: usize = 100_000;
+/// Most attributes of one kind of entry. Compilers use about twenty. An entry
+/// of a single byte could have millions otherwise.
+const MOST_ATTRIBUTES: usize = 200;
 
 impl Symbols {
     /// Reads the debug information of a module, or returns nothing if it has
@@ -367,8 +387,45 @@ impl Symbols {
         }
     }
 
+    /// Type names and scopes of Rust follow other rules than those of C.
+    pub(crate) fn is_rust(&self, entry: Entry) -> bool {
+        let root = self.units[entry.unit].entries().next_dfs().ok().flatten().cloned();
+        let language = root.and_then(|die| die.attr_value(dw::DW_AT_language));
+        language == Some(AttributeValue::Language(dw::DW_LANG_Rust))
+    }
+
     pub(crate) fn string(&self, unit: usize, value: AttributeValue<Reader>) -> Option<String> {
         text(&self.dwarf, self.units.get(unit)?, value)
+    }
+
+    /// The modules around a function and its name. Nothing if it belongs to
+    /// something else, like a type: the modules around that are not the ones
+    /// around the code.
+    pub(crate) fn modules(&self, function: Entry) -> Option<Vec<String>> {
+        let mut entry = function;
+        for _ in 0..8 {
+            let die = self.die(entry)?;
+            let origin =
+                die.attr_value(dw::DW_AT_abstract_origin).or(die.attr_value(dw::DW_AT_specification));
+            let Some(origin) = origin else { break };
+            entry = self.reference(entry.unit, origin)?;
+        }
+        let mut around: Vec<(isize, dw::DwTag, UnitOffset<usize>)> = Vec::new();
+        let mut entries = self.units.get(entry.unit)?.entries();
+        while let Some(die) = entries.next_dfs().ok()? {
+            while around.pop_if(|(depth, ..)| die.depth() <= *depth).is_some() {}
+            around.push((die.depth(), die.tag(), die.offset()));
+            if die.offset() == entry.offset {
+                break;
+            }
+        }
+        // The first one is the unit, the last one the function.
+        let around = around.get(1..)?;
+        let (_, modules) = around.split_last()?;
+        if modules.iter().any(|(_, tag, _)| *tag != dw::DW_TAG_namespace) {
+            return None;
+        }
+        around.iter().map(|(_, _, offset)| self.name(Entry { unit: entry.unit, offset: *offset })).collect()
     }
 
     /// Reads an attribute of an entry, or of the entry that it completes. An
@@ -510,13 +567,25 @@ impl Symbols {
         let mut entries = unit.entries();
         // Depth of the function that is being read
         let mut inside: Option<isize> = None;
+        // The modules around the entry: how deep each is and where its name
+        // begins in `path`
+        let mut modules: Vec<(isize, usize)> = Vec::new();
+        let mut path = String::new();
         while let Some(die) = entries.next_dfs()? {
             let depth = die.depth();
             if inside.is_some_and(|function| depth <= function) {
                 inside = None;
             }
+            while let Some((_, start)) = modules.pop_if(|(module, _)| depth <= *module) {
+                path.truncate(start);
+            }
             let entry = Entry { unit: index, offset: die.offset() };
             match die.tag() {
+                dw::DW_TAG_namespace if path.len() < LONGEST_NAME => {
+                    modules.push((depth, path.len()));
+                    path.push_str(&self.name(entry).unwrap_or_default());
+                    path.push_str("::");
+                }
                 dw::DW_TAG_subprogram => {
                     inside.get_or_insert(depth);
                     let mut ranges = self.dwarf.die_ranges(unit, die)?;
@@ -529,8 +598,9 @@ impl Symbols {
                 }
                 dw::DW_TAG_variable if inside.is_none() && die.attr(dw::DW_AT_location).is_some() => {
                     if let Some(name) = self.name(entry) {
-                        room.take(name.len())?;
-                        room.push(&mut self.globals, (name, entry))?;
+                        room.take(path.len() + name.len())?;
+                        let global = Global { path: format!("{path}{name}"), name: path.len(), entry };
+                        room.push(&mut self.globals, global)?;
                     }
                 }
                 _ => {}
@@ -554,7 +624,12 @@ fn table_length(section: &gimli::DebugAbbrev<Reader>, offset: usize) -> Result<u
     while input.read_uleb128()? != 0 {
         input.read_uleb128()?;
         input.read_u8()?;
+        let mut count = 0;
         loop {
+            count += 1;
+            if count > MOST_ATTRIBUTES {
+                return Err(SymbolError::TooLarge);
+            }
             let (name, form) = (input.read_uleb128()?, input.read_uleb128()?);
             if form == u64::from(dw::DW_FORM_implicit_const.0) {
                 input.read_sleb128()?;

@@ -119,11 +119,11 @@ export function Toolbar({ goto }: { goto: RefObject<HTMLInputElement | null> }) 
 
   return (
     <header className="flex min-h-[46px] flex-none flex-wrap items-center gap-x-3.5 gap-y-1.5 bg-raised px-(--side) py-[7px]">
-      <div className="flex items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3">
         <span className="text-[16px] leading-[22px] font-bold">{t("app.name")}</span>
         <button
           type="button"
-          className="link font-mono text-small font-normal"
+          className="link min-w-0 text-left font-mono text-small font-normal wrap-anywhere"
           title={t("tool.about")}
           onClick={() => {
             debug.show("about");

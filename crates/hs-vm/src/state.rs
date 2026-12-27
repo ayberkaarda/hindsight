@@ -70,8 +70,8 @@ fn few_lists<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result
     input.deserialize_seq(Lists(PhantomData))
 }
 
-/// Most tables or instances in a saved state.
-const MOST_LISTS: usize = 1_000;
+/// Most tables or instances in a saved state, and so in a store.
+pub(crate) const MOST_LISTS: usize = 1_000;
 
 /// A state that does not belong to the module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -186,8 +186,13 @@ impl Machine {
             entries -= saved.len() as u32;
         }
         store.free_entries = entries;
+        let mut constants_changed = false;
         for (global, value) in store.globals.iter_mut().zip(&state.globals) {
+            constants_changed |= !global.ty.mutable && global.value != *value;
             global.value = *value;
+        }
+        if constants_changed {
+            store.renew_elements();
         }
         for (index, instance) in store.instances.iter_mut().enumerate() {
             instance.dropped_elements.clone_from(&state.dropped_elements[index]);
@@ -216,6 +221,14 @@ impl Machine {
         let pages: u64 = state.memory_pages.iter().map(|pages| u64::from(*pages)).sum();
         let entries: u64 = state.tables.iter().map(|table| table.len() as u64).sum();
         if pages > u64::from(limits.memory_pages) || entries > u64::from(limits.table_entries) {
+            return Err("size of memories or tables");
+        }
+        let mut memories = store.memories.iter().zip(&state.memory_pages);
+        let mut tables = store.tables.iter().zip(&state.tables);
+        if memories.any(|(memory, pages)| *pages > memory.most_pages())
+            || tables
+                .any(|(table, saved)| table.ty.maximum.is_some_and(|most| saved.len() as u64 > most.into()))
+        {
             return Err("size of memories or tables");
         }
         let dropped = |saved: &[Vec<bool>], own: &dyn Fn(usize) -> usize| {

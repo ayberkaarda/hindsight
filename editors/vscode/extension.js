@@ -8,5 +8,17 @@ exports.activate = (context) => {
       return new vscode.DebugAdapterExecutable(executable, ["dap"]);
     },
   };
-  context.subscriptions.push(vscode.debug.registerDebugAdapterDescriptorFactory("hindsight", factory));
+  // The defaults in package.json only help while someone writes launch.json.
+  const provider = {
+    resolveDebugConfiguration(folder, configuration) {
+      // Without any configuration the editor offers to write one.
+      if (!configuration.request || configuration.sources) return configuration;
+      const folders = folder ? [folder] : (vscode.workspace.workspaceFolders ?? []);
+      return { ...configuration, sources: folders.map(({ uri }) => uri.fsPath) };
+    },
+  };
+  context.subscriptions.push(
+    vscode.debug.registerDebugAdapterDescriptorFactory("hindsight", factory),
+    vscode.debug.registerDebugConfigurationProvider("hindsight", provider),
+  );
 };

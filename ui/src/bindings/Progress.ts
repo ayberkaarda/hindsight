@@ -11,4 +11,8 @@ done: number,
 /**
  * Segments that the question may have to look at. 0 before the search
  */
-total: number, };
+total: number, 
+/**
+ * Whether questions of others have to end before this one begins
+ */
+waiting: boolean, };

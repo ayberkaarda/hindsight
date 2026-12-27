@@ -465,7 +465,7 @@ export class Debugger extends Store<State> {
     const abort = new AbortController();
     const id = crypto.randomUUID();
     this.running = { id, abort, asks: asked !== null };
-    const query: Query = { from, action, asked, progress: { done: 0, total: 0 } };
+    const query: Query = { from, action, asked, progress: { done: 0, total: 0, waiting: false } };
     this.set({ note: null });
     const timer = setTimeout(() => {
       this.set({ query });
@@ -495,7 +495,8 @@ export class Debugger extends Store<State> {
       try {
         const progress = await this.reader.progress(id, signal);
         const { query } = this.get();
-        if (query && this.answering(id) && progress.total > 0) this.set({ query: { ...query, progress } });
+        const news = progress.total > 0 || progress.waiting !== query?.progress.waiting;
+        if (query && news && this.answering(id)) this.set({ query: { ...query, progress } });
       } catch {
         // The question itself reports what is wrong.
         return;

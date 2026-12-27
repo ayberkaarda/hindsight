@@ -1,5 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -10,7 +11,7 @@ use tokio::sync::watch;
 
 use crate::api::Running;
 use crate::worker::Worker;
-use crate::{ErrorCode, Shared, Token, open, router};
+use crate::{ErrorCode, Server, Shared, Token, open, router};
 
 const HOST: &str = "127.0.0.1:4000";
 
@@ -156,10 +157,12 @@ async fn json(shared: &Arc<Shared>, path: &str, body: Option<&str>) -> (StatusCo
 
 #[tokio::test]
 async fn a_recording_can_be_asked() {
-    let (_folder, shared) = with_recording(1000).await;
+    let (folder, shared) = with_recording(1000).await;
     let (status, overview) = json(&shared, "/api/recording", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(overview["outcome"], serde_json::json!({"kind": "trapped", "trap": "divisionByZero"}));
+    let path = overview["path"].as_str().unwrap();
+    assert!(path.starts_with(folder.path().to_str().unwrap()) && path.ends_with("count.hsr"), "{path}");
     let end = overview["end"].as_u64().unwrap();
 
     let (_, state) = json(&shared, &format!("/api/state?tick={end}"), None).await;
@@ -275,6 +278,47 @@ async fn a_dropped_request_ends_its_work() {
     assert!(done < total, "the search went on to its end");
 }
 
+/// Several tabs can ask at the same time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_question_does_not_block_a_short_one() {
+    let (_folder, shared) = with_recording(100_000_000).await;
+    assert_eq!(json(&shared, "/api/recording", None).await.0, StatusCode::OK);
+    // As above, only the second address is ever written.
+    let ask = |id: &str, address: u32| {
+        let shared = Arc::clone(&shared);
+        let body = format!(
+            r#"{{"id":"{id}","tick":1,"action":{{"kind":"ask","direction":"forward",
+                "subject":{{"kind":"memory","start":{address},"length":1}}}}}}"#
+        );
+        tokio::spawn(async move { json(&shared, "/api/jump", Some(&body)).await })
+    };
+    let begun = async |id: &str| {
+        while json(&shared, &format!("/api/progress/{id}"), None).await.1["total"] == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let first = ask("first", 80);
+    begun("first").await;
+    let (status, jump) = ask("short", 64).await.unwrap();
+    assert_eq!((status, &jump["reached"]), (StatusCode::OK, &"found".into()));
+    assert!(!first.is_finished(), "the short question waited for the long one");
+
+    // There is no third thread, so the next one waits and says so.
+    let second = ask("second", 80);
+    begun("second").await;
+    let third = ask("third", 64);
+    let waiting =
+        async |id: &str| json(&shared, &format!("/api/progress/{id}"), None).await.1["waiting"].clone();
+    while shared.running.get("third").is_none() {
+        assert!(!first.is_finished(), "the question was too fast for this test");
+        tokio::task::yield_now().await;
+    }
+    assert_eq!((waiting("first").await, waiting("third").await), (false.into(), true.into()));
+    first.abort();
+    assert_eq!(third.await.unwrap().1["reached"], "found");
+    second.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_stops_gives_up_its_work() {
     let (_folder, shared) = with_recording(100_000_000).await;
@@ -301,7 +345,7 @@ async fn a_server_that_stops_gives_up_its_work() {
 async fn a_worker_survives_a_mistake() {
     let (folder, _shared) = with_recording(10).await;
     let session = Session::open(&folder.path().join("count.hsr"), &Sources::default()).unwrap();
-    let worker = Worker::start("test", Arc::new(session)).unwrap();
+    let worker = Worker::start("test", Arc::new(session), hs_query::Keep::default()).unwrap();
     let result =
         worker.run(hs_query::Cancel::default(), |_, _, _| -> Result<(), _> { panic!("a mistake") }).await;
     assert_eq!(result.unwrap_err().code, ErrorCode::Internal);
@@ -309,4 +353,20 @@ async fn a_worker_survives_a_mistake() {
         session.state(timeline, 3, cancel)
     };
     assert_eq!(worker.run(hs_query::Cancel::default(), work).await.unwrap().tick, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn half_a_request_does_not_keep_the_server_running() {
+    use std::io::Write;
+
+    let server = Server::bind(0, None, Sources::default()).await.unwrap();
+    let mut client = std::net::TcpStream::connect(server.shared.address).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(server.run(async { drop(stopped.await) }));
+    client.write_all(b"GET / HTTP/1.1\r\nHost: 127").unwrap();
+    // The server must have accepted the connection.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    stop.send(()).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), running).await;
+    result.expect("the server waits for the rest of the request").unwrap().unwrap();
 }

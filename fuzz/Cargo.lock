@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "hs-diff"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "arbitrary",
  "hs-jit",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "hs-jit"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hs-vm",
  "iced-x86",
@@ -562,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "hs-query"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hs-record",
  "hs-symbols",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "hs-record"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "hs-jit",
@@ -585,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "hs-symbols"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gimli 0.34.1",
  "rustc-demangle",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "hs-vm"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "thiserror",

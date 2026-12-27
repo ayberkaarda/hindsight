@@ -17,6 +17,12 @@ test("the language can be changed and is kept", async ({ page, serve }) => {
 });
 
 test("an address without the token explains what is missing", async ({ page, serve }) => {
-  await page.goto(new URL("/", await serve()).href);
+  const address = await serve();
+  await page.goto(new URL("/", address).href);
   await expect(page.getByText("The token is missing or wrong.")).toBeVisible();
+
+  // The complete address helps in the same tab, too, and does not stay there.
+  await page.goto(address);
+  await expect(page.getByRole("heading", { name: "No recording is open" })).toBeVisible();
+  expect(page.url()).not.toContain("token");
 });

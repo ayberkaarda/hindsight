@@ -5,6 +5,7 @@ import type { VariableView } from "../bindings/VariableView.ts";
 
 /** A small recording for the tests. */
 export const overview: Overview = {
+  path: "test.hsr",
   name: "test.wasm",
   arguments: [],
   environment: [],

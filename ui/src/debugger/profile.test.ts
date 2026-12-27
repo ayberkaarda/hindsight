@@ -24,7 +24,7 @@ describe("the ticks that were searched", () => {
   const query = (direction: "back" | "forward", from: number, done: number, total: number): Query => ({
     from,
     asked: null,
-    progress: { done, total },
+    progress: { done, total, waiting: false },
     action: { kind: "ask", subject: { kind: "global", index: 0 }, direction },
   });
   it("grow back from the question", () => {

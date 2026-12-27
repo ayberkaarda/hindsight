@@ -23,7 +23,8 @@ code: Array<CodeView>,
  */
 length: number, 
 /**
- * The slots of the function: parameters, locals and operands
+ * The slots of the function: parameters, locals and operands. Before its
+ * first instruction it has only parameters.
  */
 slots: Array<SlotView>, 
 /**

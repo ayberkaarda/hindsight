@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, expectAccessible, test } from "./hindsight.ts";
-import type { recordings } from "./recordings.ts";
+import { recordings as files } from "./recordings.ts";
 import en from "../src/i18n/en.json" with { type: "json" };
 import tr from "../src/i18n/tr.json" with { type: "json" };
 
@@ -8,7 +8,7 @@ type Texts = typeof en;
 
 interface Scene {
   name: string;
-  recording?: keyof typeof recordings;
+  recording?: keyof typeof files;
   source?: boolean;
   prepare?: (page: Page, texts: Texts) => Promise<void>;
 }
@@ -76,7 +76,7 @@ const scenes: Scene[] = [
     prepare: async (page, texts) => {
       await toCrash(page, texts);
       await page.route("**/api/jump", () => undefined);
-      await page.route("**/api/progress/*", (route) => route.fulfill({ json: { done: 7, total: 17 } }));
+      await page.route("**/api/progress/*", (route) => route.fulfill({ json: { done: 7, total: 17, waiting: false } }));
       await page.keyboard.press("w");
       await expect(page.getByText(texts["query.title"]).first()).toBeVisible();
       await expectAccessible(page);
@@ -136,6 +136,7 @@ const scenes: Scene[] = [
     prepare: async (page, texts) => {
       await toCrash(page, texts);
       await expect(page.getByRole("heading", { name: texts["source.missing"] })).toBeVisible();
+      await expect(page.locator("pre")).toHaveText(`hindsight serve ${files.demo} --source FOLDER`);
     },
   },
   {

@@ -75,11 +75,16 @@ fn missing_feature(bytes: &[u8]) -> Option<String> {
     if !valid(all) {
         return None;
     }
-    // Hostile bytes can make one validation slow, so long files are not read
-    // once for every feature.
-    let short = bytes.len() < 1 << 18;
-    let mut newer = all.difference(FEATURES).iter_names();
-    let single = newer.find(|(_, flag)| short && valid(FEATURES.union(*flag)));
+    // Hostile bytes can make one validation slow, so the file is not read once
+    // for every feature. Each round leaves out one half of them.
+    let mut newer: Vec<_> = all.difference(FEATURES).iter_names().collect();
+    while newer.len() > 1 {
+        let rest = newer.split_off(newer.len() / 2);
+        if !valid(newer.iter().fold(FEATURES, |features, (_, flag)| features.union(*flag))) {
+            newer = rest;
+        }
+    }
+    let single = newer.first().filter(|(_, flag)| valid(FEATURES.union(*flag)));
     Some(single.map_or_else(|| "several newer features".to_owned(), |(name, _)| feature_name(name)))
 }
 

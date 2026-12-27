@@ -15,11 +15,13 @@ use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::middleware;
-use hs_session::{Session, Sources};
+use hs_query::Keep;
+use hs_session::{Session, Sources, printable};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -28,7 +30,10 @@ pub use api::{Action, JumpRequest, Progress};
 pub use error::{ApiError, ErrorCode};
 pub use token::Token;
 
-use worker::Worker;
+use worker::{Questions, Worker};
+
+/// How long the server waits for open connections when it stops
+const PATIENCE: Duration = Duration::from_secs(1);
 
 /// Why the server could not start or had to stop.
 #[derive(Debug, thiserror::Error)]
@@ -67,15 +72,14 @@ struct Opened {
     session: Arc<Session>,
     /// Shows states. A long question does not block it.
     views: Worker,
-    /// Answers questions.
-    questions: Worker,
+    questions: Questions,
 }
 
 impl Opened {
     fn new(session: Session) -> std::io::Result<Self> {
         let session = Arc::new(session);
-        let start = |name| Worker::start(name, Arc::clone(&session));
-        Ok(Self { views: start("views")?, questions: start("questions")?, session })
+        let views = Worker::start("views", Arc::clone(&session), Keep::default())?;
+        Ok(Self { views, questions: Questions::start(&session)?, session })
     }
 }
 
@@ -118,7 +122,8 @@ impl Server {
         format!("http://{}/#token={}", self.shared.address, self.shared.token.as_str())
     }
 
-    /// Answers requests until `stop` completes.
+    /// Answers requests until `stop` completes. Then it soon returns, also if a
+    /// client keeps its connection open.
     ///
     /// # Errors
     ///
@@ -126,14 +131,21 @@ impl Server {
     pub async fn run(self, stop: impl Future<Output = ()> + Send + 'static) -> Result<(), ServerError> {
         tracing::debug!(address = %self.shared.address, "serving");
         let shared = Arc::clone(&self.shared);
+        let mut stopping = self.shared.stopping.subscribe();
         let stop = async move {
             stop.await;
             shared.stopping.send_replace(true);
         };
-        axum::serve(self.listener, router(self.shared))
-            .with_graceful_shutdown(stop)
-            .await
-            .map_err(ServerError::Serve)
+        let finished = axum::serve(self.listener, router(self.shared)).with_graceful_shutdown(stop);
+        // Someone who never sends the rest of a request would keep it waiting.
+        let late = async {
+            drop(stopping.wait_for(|stopping| *stopping).await);
+            tokio::time::sleep(PATIENCE).await;
+        };
+        tokio::select! {
+            result = finished.into_future() => result.map_err(ServerError::Serve),
+            () = late => Ok(()),
+        }
     }
 }
 
@@ -147,7 +159,8 @@ fn open(
     let (send, receive) = watch::channel(None);
     tokio::task::spawn_blocking(move || {
         let result = Session::open(&path, &sources).map_err(|error| {
-            tracing::error!(%error, "the recording cannot be opened");
+            let (path, cause) = (path.display().to_string(), error::complete(&error));
+            tracing::error!("{} cannot be opened: {}", printable(&path), printable(&cause));
             ApiError::from(&error)
         });
         let result = result.and_then(|session| {

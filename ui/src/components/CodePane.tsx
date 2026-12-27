@@ -1,7 +1,7 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { valuesInLine } from "../debugger/code.ts";
 import { rowsOf } from "../debugger/values.ts";
-import { fileName, readable } from "../format.ts";
+import { argument, fileName, readable } from "../format.ts";
 import { useText, type Text } from "../i18n/index.ts";
 import { Bytecode } from "./Bytecode.tsx";
 import { useDebugger, useDebuggerState } from "./context.ts";
@@ -72,7 +72,7 @@ function NoSource({ source }: { source: Source }) {
   const text = useText();
   const { t } = text;
   const moment = useDebuggerState((state) => state.moment);
-  const symbols = useDebuggerState((state) => state.overview.symbols);
+  const { symbols, path } = useDebuggerState((state) => state.overview);
   const { shown, late, error } = useInternals(moment);
   const behind = useLag(late);
   if (!moment) return null;
@@ -87,7 +87,7 @@ function NoSource({ source }: { source: Source }) {
           <p className="mt-0.5 max-w-[680px] text-small wrap-anywhere">{body}</p>
           {source.kind === "missing" && (
             <pre className="command mt-2 max-w-[680px] py-2! font-mono" tabIndex={0}>
-              hindsight serve wordcount.hsr --source FOLDER
+              hindsight serve {argument(path ?? "program.hsr")} --source FOLDER
             </pre>
           )}
         </div>

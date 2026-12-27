@@ -6,13 +6,13 @@
 //! that the user names.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::{fs, io};
 
 use hs_query::instructions;
 
 use crate::view::SourceView;
-use crate::{Session, SessionError};
+use crate::{Session, SessionError, printable};
 
 /// Largest source file
 const LARGEST: u64 = 8 << 20;
@@ -28,11 +28,19 @@ pub struct Sources {
 }
 
 impl Sources {
-    /// Looks for files below these folders only.
+    /// Looks for files below these folders only. One that cannot be read is
+    /// left out with a warning.
     #[must_use]
     pub fn new(folders: Vec<PathBuf>) -> Self {
-        let folders = folders.into_iter().filter_map(|folder| fs::canonicalize(folder).ok()).collect();
-        Self { folders }
+        let usable = |folder: PathBuf| {
+            let found = fs::canonicalize(&folder).and_then(|path| fs::read_dir(&path).map(|_| path));
+            let warn = |error: &io::Error| {
+                let folder = printable(&folder.display().to_string());
+                tracing::warn!("the folder {folder} with source files cannot be read: {error}");
+            };
+            found.inspect_err(warn).ok()
+        };
+        Self { folders: folders.into_iter().filter_map(usable).collect() }
     }
 
     /// The place of each file of a program. `lines` are the last ones with

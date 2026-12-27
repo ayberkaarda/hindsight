@@ -6,6 +6,7 @@ use gimli::constants as dw;
 
 use crate::index::{Entry, Line, MOST_RANGES, Symbols};
 use crate::locate::{Doubt, Machine, Missing, Owner, Place, Scope, Storage};
+use crate::question::Question;
 use crate::value::{Budget, Value};
 
 /// A function at an address. An inlined function is a frame of its own.
@@ -127,6 +128,13 @@ impl Symbols {
         frames
     }
 
+    /// The name of the function of the module at an address, as in
+    /// [`Self::frames`].
+    #[must_use]
+    pub fn name_at(&self, address: u32) -> Option<String> {
+        self.function(address).map(|entry| self.function_name(entry))
+    }
+
     fn function_name(&self, entry: Entry) -> String {
         let linkage =
             self.inherited(entry, dw::DW_AT_linkage_name).and_then(|(unit, name)| self.string(unit, name));
@@ -140,6 +148,27 @@ impl Symbols {
     /// `frame` is one of the results of [`Self::frames`] for this address.
     #[must_use]
     pub fn variables(&self, address: u32, frame: &Frame, machine: &dyn Machine) -> Vec<Variable> {
+        Question::new(self).variables(address, frame, machine)
+    }
+
+    /// Whether the declaration is behind the current line. Without
+    /// optimisation a variable of C has a place in the whole block, also
+    /// before its declaration, where another one of the same name can be meant.
+    fn is_declared_later(&self, entry: Entry, now: Option<Line>) -> bool {
+        let file = self.inherited(entry, dw::DW_AT_decl_file);
+        let file = file.and_then(|(unit, file)| self.attribute_file(unit, &file));
+        let line = self.inherited(entry, dw::DW_AT_decl_line).and_then(|(_, line)| line.udata_value());
+        now.zip(line).is_some_and(|(now, line)| Some(now.file) == file && line > u64::from(now.line))
+    }
+
+    pub(crate) fn type_of(&self, entry: Entry) -> Option<Entry> {
+        let (unit, value) = self.inherited(entry, dw::DW_AT_type)?;
+        self.reference(unit, value)
+    }
+}
+
+impl Question<'_> {
+    fn variables(&self, address: u32, frame: &Frame, machine: &dyn Machine) -> Vec<Variable> {
         let found = self.find_variables(address, frame, machine);
         // Each has its own budget, so that a large one does not hide the others.
         let mut budget = Budget::all();
@@ -238,20 +267,5 @@ impl Symbols {
             }
         }
         all
-    }
-
-    /// Whether the declaration is behind the current line. Without
-    /// optimisation a variable of C has a place in the whole block, also
-    /// before its declaration, where another one of the same name can be meant.
-    fn is_declared_later(&self, entry: Entry, now: Option<Line>) -> bool {
-        let file = self.inherited(entry, dw::DW_AT_decl_file);
-        let file = file.and_then(|(unit, file)| self.attribute_file(unit, &file));
-        let line = self.inherited(entry, dw::DW_AT_decl_line).and_then(|(_, line)| line.udata_value());
-        now.zip(line).is_some_and(|(now, line)| Some(now.file) == file && line > u64::from(now.line))
-    }
-
-    pub(crate) fn type_of(&self, entry: Entry) -> Option<Entry> {
-        let (unit, value) = self.inherited(entry, dw::DW_AT_type)?;
-        self.reference(unit, value)
     }
 }

@@ -70,4 +70,4 @@ It is the same on every computer. `hindsight replay --verify` runs the program a
 
 ## What a checksum does not prove
 
-Checksums find damage. They do not prove who made a file. A reader must expect a file with correct checksums and hostile content: sizes are limited before memory is used, and every position in a saved state is checked before the machine continues from it. A module has at most 128 MiB, the events of a segment 80 MiB, and at most 32 snapshots follow each other without a complete one.
+Checksums find damage. They do not prove who made a file. A reader must expect a file with correct checksums and hostile content: sizes are limited before memory is used, and every position in a saved state is checked before the machine continues from it. A module has at most 128 MiB, the events of a segment 80 MiB, and at most 32 snapshots follow each other without a complete one. A call has at most 1,000 results and 1,048,576 separate writes, and a program as many arguments, variables or directories.

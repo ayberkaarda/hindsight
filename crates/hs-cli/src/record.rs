@@ -1,6 +1,6 @@
 //! `hindsight record`
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +25,8 @@ pub(crate) struct Record {
     /// ending .hsr in the current directory.
     #[arg(short, long)]
     output: Option<PathBuf>,
-    /// Replace the output file if it exists
+    /// Replace the output file if it exists. The old one stays until the new one
+    /// is complete
     #[arg(long)]
     force: bool,
     /// A directory that the program may read and change, as PATH or
@@ -80,30 +81,38 @@ pub(crate) fn record(options: Record) -> Result<(), CliError> {
         arguments: meta.arguments.clone(),
         environment: meta.environment.clone(),
         directories: options.directories,
+        stop: Some(&STOP),
         ..Config::new(&name)
     };
     let module = Arc::new(Module::new(&bytes)?);
     let mut host = Wasi::new(&module, config)?;
     Program::new(module, meta.limits).map_err(RecordError::from)?;
-    if let Some(directory) = given.iter().find(|directory| contains(directory, &output)) {
+    let target = Target::new(output, options.force);
+    if let Some(directory) =
+        given.iter().find(|directory| target.files().any(|file| contains(directory, file)))
+    {
         return Err(CliError::Inside(directory.display().to_string()));
     }
 
-    let path = output.display().to_string();
-    let file = if options.force { File::create(&output) } else { File::create_new(&output) };
-    let file = file.map_err(|source| match source.kind() {
-        io::ErrorKind::AlreadyExists => CliError::Exists(path.clone()),
-        _ => CliError::Create { path: path.clone(), source },
-    })?;
+    let (file, path) = target.create()?;
     stop_on_interrupt()?;
-    eprintln!("Recording to {path}. The file will contain everything the program reads, also secrets.");
+    let shown = path.display();
+    eprintln!("Recording to {shown}. The file will contain everything the program reads, also secrets.");
+    if path != target.output {
+        eprintln!("It replaces {} at the end.", target.output.display());
+    }
     let summary = hs_record::record(
         &bytes,
         &meta,
         &mut host,
         BufWriter::new(file),
         Options { stop: Some(&STOP), interpret: options.interpret, ..Options::default() },
-    )?;
+    );
+    if summary.is_err() && path != target.output {
+        eprintln!("{} was not replaced. The incomplete recording is in {shown}.", target.output.display());
+    }
+    let summary = summary?;
+    target.finish(&path)?;
     eprintln!(
         "{}. {} instructions, {} host calls, {} bytes.",
         describe(summary.outcome),
@@ -112,6 +121,78 @@ pub(crate) fn record(options: Record) -> Result<(), CliError> {
         summary.bytes
     );
     Ok(())
+}
+
+/// The file to write.
+struct Target {
+    /// The file that the user named
+    output: PathBuf,
+    /// The existing file that is replaced: the same one, or the one that it is
+    /// a link to
+    old: Option<PathBuf>,
+    force: bool,
+}
+
+/// Names that are tried for the file beside an old one
+const MOST_NAMES: u32 = 100;
+
+impl Target {
+    fn new(output: PathBuf, force: bool) -> Self {
+        // Something else, like `/dev/null`, cannot be replaced by a file.
+        let is_file = force && fs::metadata(&output).is_ok_and(|found| found.is_file());
+        let old = is_file.then(|| {
+            let is_link = fs::symlink_metadata(&output).is_ok_and(|found| found.is_symlink());
+            let target = if is_link { fs::canonicalize(&output).ok() } else { None };
+            target.unwrap_or_else(|| output.clone())
+        });
+        Self { output, old, force }
+    }
+
+    fn files(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(self.output.as_path()).chain(self.old.as_deref())
+    }
+
+    /// Creates the file and returns its path. An existing file stays as it is
+    /// until the new one is complete. The new one is beside it, so that it can
+    /// take its place and can be opened if the recording never ends.
+    fn create(&self) -> Result<(File, PathBuf), CliError> {
+        let failed = |path: &Path, source: io::Error| {
+            let path = path.display().to_string();
+            match source.kind() {
+                io::ErrorKind::AlreadyExists => CliError::Exists(path),
+                _ => CliError::Create { path, source },
+            }
+        };
+        let Some(old) = &self.old else {
+            let file = if self.force { File::create(&self.output) } else { File::create_new(&self.output) };
+            return Ok((file.map_err(|source| failed(&self.output, source))?, self.output.clone()));
+        };
+        // A file that must not be changed must not be replaced either.
+        OpenOptions::new().write(true).open(old).map_err(|source| failed(&self.output, source))?;
+        let mut number = 1;
+        loop {
+            let ending = if number == 1 { "new.hsr".to_owned() } else { format!("new-{number}.hsr") };
+            let path = old.with_extension(ending);
+            match File::create_new(&path) {
+                Ok(file) => return Ok((file, path)),
+                Err(source) if source.kind() == io::ErrorKind::AlreadyExists && number < MOST_NAMES => {
+                    number += 1;
+                }
+                Err(source) => {
+                    return Err(CliError::Create { path: path.display().to_string(), source });
+                }
+            }
+        }
+    }
+
+    /// Puts the complete file into the place of the old one.
+    fn finish(&self, path: &Path) -> Result<(), CliError> {
+        let Some(old) = &self.old else { return Ok(()) };
+        fs::rename(path, old).map_err(|source| {
+            eprintln!("The complete recording is in {}.", path.display());
+            CliError::Create { path: self.output.display().to_string(), source }
+        })
+    }
 }
 
 /// Whether a file that may not exist yet is in a directory or below it.

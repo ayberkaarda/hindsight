@@ -132,7 +132,7 @@ impl IntoResponse for ApiError {
 }
 
 /// An error with everything that caused it.
-fn complete(error: &dyn Error) -> String {
+pub(crate) fn complete(error: &dyn Error) -> String {
     let causes = std::iter::successors(Some(error), |&error| error.source());
     causes.map(ToString::to_string).collect::<Vec<_>>().join(": ")
 }

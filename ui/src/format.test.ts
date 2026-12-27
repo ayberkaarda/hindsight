@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileName, hex, letters, littleEndian, parseAddress, parseBytes, parseTick, readable } from "./format.ts";
+import { argument, fileName, hex, letters, littleEndian, parseAddress, parseBytes, parseTick, readable } from "./format.ts";
 
 describe("ticks", () => {
   it.each([
@@ -37,6 +37,13 @@ it("reads bytes", () => {
   expect(bytes).toEqual([0x68, 0x65, 0x72, 0]);
   expect(letters(bytes)).toBe("her·");
   expect(littleEndian(bytes)).toBe(0x726568n);
+});
+
+it("writes a path as a part of a command", () => {
+  expect(argument("target/çöküş-1.hsr")).toBe("target/çöküş-1.hsr");
+  expect(argument("C:\\runs\\a.hsr")).toBe("C:\\runs\\a.hsr");
+  expect(argument("my run (1).hsr")).toBe('"my run (1).hsr"');
+  expect(argument("$(x).hsr")).toBe("'$(x).hsr'");
 });
 
 it("shortens a path", () => {

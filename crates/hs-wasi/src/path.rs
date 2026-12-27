@@ -58,7 +58,7 @@ impl Place {
                 _ => return Err(Errno::NOENT),
             }
         }
-        if path.ends_with('/') && place.metadata().is_ok_and(|found| !found.is_dir()) {
+        if means_directory(path.as_bytes()) && place.metadata().is_ok_and(|found| !found.is_dir()) {
             return Err(Errno::NOTDIR);
         }
         Ok(place)
@@ -101,6 +101,11 @@ impl Place {
     fn check_directory(&self) -> Result<(), Errno> {
         if self.metadata_without_link()?.is_dir() { Ok(()) } else { Err(Errno::NOTDIR) }
     }
+}
+
+/// Whether a path can only mean a directory, like `name/` or `name/.`.
+pub(crate) fn means_directory(path: &[u8]) -> bool {
+    matches!(path.rsplit(|byte| *byte == b'/').next(), Some(b"" | b"."))
 }
 
 /// Whether a name means a file in its directory and nothing else.
@@ -155,6 +160,7 @@ mod tests {
         assert_eq!(names("missing/../a"), Err(Errno::NOENT));
         assert_eq!(names("a/file/x"), Err(Errno::NOTDIR));
         assert_eq!(names("a/file/"), Err(Errno::NOTDIR));
+        assert_eq!(names("a/file/."), Err(Errno::NOTDIR));
         assert_eq!(names(""), Err(Errno::NOENT));
         assert_eq!(names("a\0b"), Err(Errno::NOENT));
         assert_eq!(root.join(&[0xff]), Err(Errno::INVAL));

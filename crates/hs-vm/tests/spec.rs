@@ -19,7 +19,7 @@ use hs_vm::{
     Exit, Extern, FuncType, GlobalType, Limits, LinkError, Machine, MemoryType, Module, ModuleError, Store,
     TableType, Trap, ValType,
 };
-use wast::core::{NanPattern, WastArgCore, WastRetCore};
+use wast::core::{AbstractHeapType, HeapType, NanPattern, WastArgCore, WastRetCore};
 use wast::parser::{self, ParseBuffer};
 use wast::token::Id;
 use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, WastRet, Wat};
@@ -40,6 +40,10 @@ enum Miss {
 }
 
 type Outcome<T = ()> = Result<T, Miss>;
+
+/// The results of a run. A slot has no type, so each value has the one that
+/// the function or global declares.
+type Values = Vec<(ValType, u64)>;
 
 fn failed<T>(text: impl Into<String>) -> Outcome<T> {
     Err(Miss::Failed(text.into()))
@@ -147,11 +151,11 @@ impl Runner {
         Ok(Ok(instance))
     }
 
-    fn call(&mut self, func: u32, arguments: &[u64]) -> Outcome<Result<Vec<u64>, Trap>> {
+    fn call(&mut self, func: u32, arguments: &[u64]) -> Outcome<Result<Values, Trap>> {
         if self.machine.store.host_id(func).is_some() {
             return Ok(Ok(Vec::new()));
         }
-        let results = self.machine.store.func_type(func).map_or(0, |ty| ty.results.len());
+        let types = self.machine.store.func_type(func).map_or_else(Vec::new, |ty| ty.results.clone());
         self.machine.call(func, arguments).map_err(|error| Miss::Failed(error.to_string()))?;
         loop {
             // Small steps check that a run can be interrupted anywhere.
@@ -164,7 +168,10 @@ impl Runner {
             match exit {
                 Exit::Limit => {}
                 Exit::Host(_) => self.machine.finish_host_call(&[]).unwrap(),
-                Exit::Finished => return Ok(Ok(self.machine.results(results).to_vec())),
+                Exit::Finished => {
+                    let values = self.machine.results(types.len()).iter().copied();
+                    return Ok(Ok(types.into_iter().zip(values).collect()));
+                }
                 Exit::Trapped(trap) => return Ok(Err(trap)),
             }
         }
@@ -194,7 +201,7 @@ impl Runner {
         }
     }
 
-    fn invoke(&mut self, invoke: &WastInvoke<'_>) -> Outcome<Result<Vec<u64>, Trap>> {
+    fn invoke(&mut self, invoke: &WastInvoke<'_>) -> Outcome<Result<Values, Trap>> {
         let instance = self.instance(invoke.module)?;
         let Some(Extern::Func(func)) = self.machine.store.export(instance, invoke.name) else {
             return failed(format!("no function {}", invoke.name));
@@ -203,7 +210,7 @@ impl Runner {
         self.call(func, &arguments)
     }
 
-    fn execute(&mut self, execute: &mut WastExecute<'_>) -> Outcome<Result<Vec<u64>, Trap>> {
+    fn execute(&mut self, execute: &mut WastExecute<'_>) -> Outcome<Result<Values, Trap>> {
         match execute {
             WastExecute::Invoke(invoke) => self.invoke(invoke),
             WastExecute::Get { module, global, .. } => {
@@ -213,7 +220,7 @@ impl Runner {
                         .machine
                         .store
                         .global(address)
-                        .map(|(value, _)| value)
+                        .map(|(value, ty)| (ty, value))
                         .into_iter()
                         .collect())),
                     _ => failed(format!("no global {global}")),
@@ -308,9 +315,9 @@ impl Runner {
             WastDirective::AssertReturn { mut exec, results, .. } => match self.execute(&mut exec)? {
                 Err(trap) => failed(trap.to_string()),
                 Ok(values) if values.len() == results.len() => {
-                    for (value, expected) in values.iter().zip(&results) {
-                        if !returned(*value, expected)? {
-                            return failed(format!("{value:#x} instead of {expected:?}"));
+                    for ((ty, value), expected) in values.iter().zip(&results) {
+                        if !returned(*ty, *value, expected)? {
+                            return failed(format!("{ty:?} {value:#x} instead of {expected:?}"));
                         }
                     }
                     Ok(())
@@ -355,7 +362,7 @@ fn encode(module: &mut Wat<'_>) -> Outcome<Vec<u8>> {
     module.encode().map_err(|error| Miss::Failed(format!("encoding: {error}")))
 }
 
-fn expect_trap(result: &Result<Vec<u64>, Trap>, message: &str) -> Outcome {
+fn expect_trap(result: &Result<Values, Trap>, message: &str) -> Outcome {
     match result {
         Err(trap) if message.starts_with(&trap.to_string()) => Ok(()),
         Err(trap) => failed(format!("trap \"{trap}\" instead of \"{message}\"")),
@@ -376,27 +383,51 @@ fn argument(argument: &WastArg<'_>) -> Outcome<u64> {
     })
 }
 
-fn returned(value: u64, expected: &WastRet<'_>) -> Outcome<bool> {
+fn returned(ty: ValType, value: u64, expected: &WastRet<'_>) -> Outcome<bool> {
     let WastRet::Core(expected) = expected else { return failed("component value") };
-    core_returned(value, expected)
+    core_returned(ty, value, expected)
 }
 
-fn core_returned(value: u64, expected: &WastRetCore<'_>) -> Outcome<bool> {
+/// The type that a result must have. Nothing if there are several, or if the
+/// value is outside the supported set.
+fn expected_type(expected: &WastRetCore<'_>) -> Option<ValType> {
+    let heap = |ty: &HeapType<'_>| match ty {
+        HeapType::Abstract { ty: AbstractHeapType::Func, .. } => Some(ValType::FuncRef),
+        HeapType::Abstract { ty: AbstractHeapType::Extern, .. } => Some(ValType::ExternRef),
+        _ => None,
+    };
+    match expected {
+        WastRetCore::I32(_) => Some(ValType::I32),
+        WastRetCore::I64(_) => Some(ValType::I64),
+        WastRetCore::F32(_) => Some(ValType::F32),
+        WastRetCore::F64(_) => Some(ValType::F64),
+        WastRetCore::RefNull(ty) => ty.as_ref().and_then(heap),
+        WastRetCore::RefExtern(_) => Some(ValType::ExternRef),
+        WastRetCore::RefFunc(_) => Some(ValType::FuncRef),
+        _ => None,
+    }
+}
+
+fn core_returned(ty: ValType, value: u64, expected: &WastRetCore<'_>) -> Outcome<bool> {
+    if expected_type(expected).is_some_and(|expected| expected != ty) {
+        return Ok(false);
+    }
     Ok(match expected {
         WastRetCore::I32(expected) => value == u64::from(*expected as u32),
         WastRetCore::I64(expected) => value == *expected as u64,
         WastRetCore::F32(NanPattern::Value(expected)) => value == u64::from(expected.bits),
-        WastRetCore::F32(NanPattern::CanonicalNan) => value & 0x7fff_ffff == 0x7fc0_0000,
-        WastRetCore::F32(NanPattern::ArithmeticNan) => value & 0x7fc0_0000 == 0x7fc0_0000,
+        // The upper half of the slot must be zero.
+        WastRetCore::F32(NanPattern::CanonicalNan) => value & !(1 << 31) == 0x7fc0_0000,
+        WastRetCore::F32(NanPattern::ArithmeticNan) => value & !0x803f_ffff == 0x7fc0_0000,
         WastRetCore::F64(NanPattern::Value(expected)) => value == expected.bits,
         WastRetCore::F64(NanPattern::CanonicalNan) => value & (u64::MAX >> 1) == 0x7ff8 << 48,
         WastRetCore::F64(NanPattern::ArithmeticNan) => value & 0x7ff8 << 48 == 0x7ff8 << 48,
-        WastRetCore::RefNull(_) => value == 0,
+        WastRetCore::RefNull(_) => ty.is_reference() && value == 0,
         WastRetCore::RefExtern(Some(expected)) => value == u64::from(*expected) + 1,
         WastRetCore::RefExtern(None) | WastRetCore::RefFunc(_) => value != 0,
         WastRetCore::Either(options) => {
             for option in options {
-                if core_returned(value, option)? {
+                if core_returned(ty, value, option)? {
                     return Ok(true);
                 }
             }
@@ -407,9 +438,12 @@ fn core_returned(value: u64, expected: &WastRetCore<'_>) -> Outcome<bool> {
 }
 
 fn run_file(path: &Path, engine: Option<Engine>) -> Report {
+    run_text(path, &std::fs::read_to_string(path).unwrap(), engine)
+}
+
+fn run_text(path: &Path, text: &str, engine: Option<Engine>) -> Report {
     let mut report = Report::default();
-    let text = std::fs::read_to_string(path).unwrap();
-    let mut lexer = wast::lexer::Lexer::new(&text);
+    let mut lexer = wast::lexer::Lexer::new(text);
     // Some tests contain confusing characters on purpose.
     lexer.allow_confusing_unicode(true);
     let parsed = ParseBuffer::new_with_lexer(lexer);
@@ -425,7 +459,7 @@ fn run_file(path: &Path, engine: Option<Engine>) -> Report {
     };
     let mut runner = Runner::new(engine);
     for directive in script.directives {
-        let line = directive.span().linecol_in(&text).0 + 1;
+        let line = directive.span().linecol_in(text).0 + 1;
         let mut outcome = runner.directive(directive);
         let exception = EXCEPTIONS
             .iter()
@@ -539,5 +573,32 @@ fn official_test_suite() {
     } else {
         let known = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
         assert_eq!(known, text, "run `just testsuite-report`");
+    }
+}
+
+/// A slot has no type, so the runner has to compare the types itself.
+#[test]
+fn a_result_of_another_type_is_a_failure() {
+    let script = |value: &str, expected: &str| {
+        let ty = match value {
+            "ref.null func" => "funcref",
+            "ref.null extern" => "externref",
+            number => &number[..3],
+        };
+        format!(
+            "(module (global (export \"g\") {ty} ({value})) (func (export \"f\") (result {ty}) ({value})))
+            (assert_return (invoke \"f\") ({expected}))
+            (assert_return (get \"g\") ({expected}))"
+        )
+    };
+    let values =
+        ["i32.const 0", "i64.const 0", "f32.const 0", "f64.const 0", "ref.null func", "ref.null extern"];
+    for value in values {
+        for expected in values {
+            let report = run_text(Path::new("types"), &script(value, expected), None);
+            let failures = if value == expected { 0 } else { 2 };
+            assert_eq!(report.failures.len(), failures, "{value} as {expected}: {:?}", report.failures);
+            assert_eq!(report.passed, 3 - failures);
+        }
     }
 }

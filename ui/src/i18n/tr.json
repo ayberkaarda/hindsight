@@ -146,6 +146,7 @@
   "trap.stackExhausted": "iç içe çok fazla çağrı yaptı",
   "query.title": "Sorgu çalışıyor.",
   "query.start": "Henüz hiçbir bölüm denetlenmedi.",
+  "query.waiting": "Öteki sekmelerin sorgularını bekliyor.",
   "query.progress": "En çok {total} bölümün {done} tanesi denetlendi.",
   "query.cancel": "Sorguyu iptal et",
   "query.again": "Yeniden sor",

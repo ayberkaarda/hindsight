@@ -74,11 +74,20 @@ pub struct Progress {
     pub done: u32,
     /// Segments that the question may have to look at. 0 before the search
     pub total: u32,
+    /// Whether questions of others have to end before this one begins
+    pub waiting: bool,
 }
 
 /// The questions that are being answered.
 #[derive(Debug, Default)]
-pub(crate) struct Running(Mutex<HashMap<String, Cancel>>);
+pub(crate) struct Running(Mutex<HashMap<String, Question>>);
+
+#[derive(Debug)]
+struct Question {
+    cancel: Cancel,
+    /// Whether no thread works on it yet
+    waiting: bool,
+}
 
 struct Entry<'a>(&'a Running, String);
 
@@ -88,15 +97,22 @@ impl Running {
         if id.is_empty() || id.len() > 64 || all.contains_key(id) {
             return Err(ApiError::new(ErrorCode::BadRequest));
         }
-        all.insert(id.to_owned(), cancel);
+        all.insert(id.to_owned(), Question { cancel, waiting: true });
         Ok(Entry(self, id.to_owned()))
+    }
+
+    fn begin(&self, id: &str) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(question) = all.get_mut(id) {
+            question.waiting = false;
+        }
     }
 }
 
 #[cfg(test)]
 impl Running {
     pub(crate) fn get(&self, id: &str) -> Option<Cancel> {
-        self.0.lock().unwrap().get(id).cloned()
+        self.0.lock().unwrap().get(id).map(|question| question.cancel.clone())
     }
 }
 
@@ -257,7 +273,7 @@ async fn jump(
         Action::Step { step, breakpoints } => session.step(timeline, step, &breakpoints, tick, cancel),
         Action::Ask { subject, direction } => session.ask(timeline, &subject, direction, tick, cancel),
     };
-    opened.questions.run(cancel, work).await.map(Json)
+    opened.questions.run(cancel, || shared.running.begin(&id), work).await.map(Json)
 }
 
 async fn progress(
@@ -267,6 +283,8 @@ async fn progress(
     let Path(id) = id?;
     let all = shared.running.0.lock().unwrap_or_else(PoisonError::into_inner);
     // A question that is already answered is no mistake of the client.
-    let (done, total) = all.get(&id).map_or((0, 0), Cancel::progress);
-    Ok(Json(Progress { done: done as u32, total: total as u32 }))
+    let question = all.get(&id);
+    let (done, total) = question.map_or((0, 0), |question| question.cancel.progress());
+    let waiting = question.is_some_and(|question| question.waiting);
+    Ok(Json(Progress { done: done as u32, total: total as u32, waiting }))
 }

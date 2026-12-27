@@ -24,7 +24,7 @@ function setUp(more: Partial<Overview> = {}) {
     state: vi.fn((tick: number): Promise<StateView> => Promise.resolve(state(tick, {}, "f", "main"))),
     variables: vi.fn((): Promise<VariableView[]> => Promise.resolve([variable("n", "5")])),
     profile: vi.fn((): Promise<ProfileView> => Promise.resolve(profile)),
-    progress: () => Promise.resolve({ done: 2, total: 5 }),
+    progress: vi.fn(() => Promise.resolve({ done: 2, total: 5, waiting: false })),
     jump: (_id: string, _tick: number, action: Action, signal: AbortSignal) =>
       new Promise<JumpView>((answer, fail) => {
         asked.push({ action, signal, answer, fail });
@@ -84,7 +84,7 @@ describe("a question", () => {
     await settled();
     debug.askChosen();
     await vi.waitFor(() => {
-      expect(debug.get().query?.progress).toEqual({ done: 2, total: 5 });
+      expect(debug.get().query?.progress).toEqual({ done: 2, total: 5, waiting: false });
     });
     debug.escape();
     expect(asked[0]?.signal.aborted).toBe(true);
@@ -124,6 +124,21 @@ describe("a question", () => {
     expect(asked.map(({ signal }) => signal.aborted)).toEqual([true, false]);
     debug.escape();
     expect(asked[1]?.signal.aborted).toBe(true);
+  });
+
+  it("tells whether it waits for the questions of other tabs", async () => {
+    const { debug, reader, settled } = setUp();
+    reader.progress.mockResolvedValueOnce({ done: 0, total: 0, waiting: true });
+    reader.progress.mockResolvedValueOnce({ done: 0, total: 0, waiting: false });
+    await settled();
+    const seen: (boolean | undefined)[] = [];
+    debug.subscribe(() => seen.push(debug.get().query?.progress.waiting));
+    debug.askChosen();
+    await vi.waitFor(() => {
+      expect(debug.get().query?.progress.done).toBe(2);
+    });
+    expect(seen.filter((waiting) => waiting !== undefined)).toEqual([false, true, false, false]);
+    debug.escape();
   });
 
   it("waits until the panels show the position", async () => {

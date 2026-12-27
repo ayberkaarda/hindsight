@@ -17,6 +17,18 @@ export function takeToken(): string {
   return token;
 }
 
+/**
+ * An address opened in a tab that shows the page already changes only the part
+ * after the `#`, which loads nothing. Its token can belong to another server.
+ */
+export function onNewToken(reload: () => void): void {
+  addEventListener("hashchange", () => {
+    if (!new URLSearchParams(location.hash.slice(1)).has("token")) return;
+    takeToken();
+    reload();
+  });
+}
+
 /** A failed request with the key of the text that explains it. */
 export class RequestError extends Error {
   override readonly name = "RequestError";

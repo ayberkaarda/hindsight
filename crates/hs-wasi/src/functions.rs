@@ -2,18 +2,27 @@
 
 use std::fs;
 use std::io::{Seek, SeekFrom};
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant, SystemTime};
 
-use hs_record::{Guest, Reply};
+use hs_record::{Guest, LARGEST_WRITE, Reply};
 use hs_vm::{FuncType, ValType};
 
 use crate::Wasi;
 use crate::errno::Errno;
 use crate::files::{self, FileType, Item, Mode, SEEK, Stat, TELL, WRITE};
+use crate::path::means_directory;
 
 /// Most bytes that one call reads or writes. Programs must accept shorter
 /// results, and the recorder keeps every read byte.
 pub(crate) const LARGEST_TRANSFER: usize = 16 << 20;
+
+/// Most buffers that one call fills. Each is a separate write in the recording,
+/// which has a limit for them.
+const MOST_BUFFERS: usize = 1 << 16;
+
+/// A waiting program looks this often whether the recording is stopped.
+const LONGEST_SLEEP: Duration = Duration::from_millis(50);
 
 macro_rules! functions {
     ($($function:ident $name:literal $params:literal;)*) => {
@@ -243,7 +252,8 @@ impl Wasi {
                 files::set_times(&file, long(4), long(5), arg(6) as u16)?;
             }
             Function::PathOpen => {
-                let place = files.place(arg(0), &path(guest, 2)?)?;
+                let path = path(guest, 2)?;
+                let place = files.place(arg(0), &path)?;
                 // The result must have a place before a file is created.
                 guest.read(arg(8), 4)?;
                 let how = arg(4);
@@ -256,6 +266,14 @@ impl Wasi {
                     rights: long(5),
                     inheriting: long(6),
                 };
+                // Only a file can be created here.
+                if mode.create
+                    && !mode.directory
+                    && means_directory(&path)
+                    && place.metadata().err() == Some(Errno::NOENT)
+                {
+                    return Err(Errno::ISDIR);
+                }
                 let number = files.open(place, mode)?;
                 guest.write(arg(8), &number.to_le_bytes())?;
             }
@@ -276,7 +294,11 @@ impl Wasi {
             }
             Function::PathRename => {
                 let from = files.place(arg(0), &path(guest, 1)?)?;
-                let to = files.place(arg(3), &path(guest, 4)?)?;
+                let target = path(guest, 4)?;
+                let to = files.place(arg(3), &target)?;
+                if means_directory(&target) && !from.metadata()?.is_dir() {
+                    return Err(Errno::NOTDIR);
+                }
                 files.rename(&from, &to)?;
             }
             Function::PathUnlinkFile => {
@@ -286,7 +308,9 @@ impl Wasi {
             Function::PollOneoff => self.poll(guest, arg(0), arg(1), arg(2), arg(3))?,
             Function::RandomGet => {
                 let length = guest.read(arg(0), arg(1))?.len();
-                if length > LARGEST_TRANSFER {
+                // The result cannot be shorter, so only a call that no
+                // recording can hold is refused.
+                if length > LARGEST_WRITE {
                     return Err(Errno::INVAL);
                 }
                 let mut bytes = vec![0; length];
@@ -326,7 +350,8 @@ impl Wasi {
         result: u32,
     ) -> Result<(), Errno> {
         guest.read(result, 4)?;
-        let buffers = ranges(guest, buffers, count)?;
+        let mut buffers = ranges(guest, buffers, count)?;
+        buffers.truncate(MOST_BUFFERS);
         let length = buffers.iter().map(|(_, length)| *length as usize).sum::<usize>().min(LARGEST_TRANSFER);
         let bytes = self.files.read(file, length, at)?;
         let mut rest = bytes.as_slice();
@@ -357,6 +382,21 @@ impl Wasi {
         self.files.write(file, &bytes, at)?;
         guest.write(result, &(bytes.len() as u32).to_le_bytes())?;
         Ok(())
+    }
+
+    /// Waits, and ends with an error if the recording is stopped.
+    fn wait(&self, time: Duration) -> Result<(), Errno> {
+        let start = Instant::now();
+        loop {
+            if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return Err(Errno::INTR);
+            }
+            let left = time.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(LONGEST_SLEEP));
+        }
     }
 
     /// Waits for the first of several times. Files are always ready.
@@ -394,8 +434,10 @@ impl Wasi {
             }
         }
         let wait = if ready.is_empty() { clocks.iter().map(|clock| clock.1).min().unwrap_or(0) } else { 0 };
-        std::thread::sleep(Duration::from_nanos(wait));
+        self.wait(Duration::from_nanos(wait))?;
         ready.extend(clocks.into_iter().filter(|(_, left)| *left <= wait).map(|(user, _)| (user, 0, 0)));
+        // The program asks again for the others.
+        ready.truncate(MOST_BUFFERS);
         for (address, (user, ty, error)) in (events..).step_by(32).zip(&ready) {
             let mut event = [0; 32];
             event[..8].copy_from_slice(user);
@@ -427,14 +469,22 @@ fn sizes(guest: &mut Guest<'_>, texts: &[Vec<u8>], count: u32, size: u32) -> Res
     Ok(())
 }
 
-/// Reads a list of buffers. All of them must be inside the memory.
+/// Reads a list of buffers. All of them must be inside the memory. Empty ones
+/// are left out.
 fn ranges(guest: &Guest<'_>, list: u32, count: u32) -> Result<Vec<(u32, u32)>, Errno> {
     let list = guest.read(list, count.checked_mul(8).ok_or(Errno::INVAL)?)?;
     let pairs = list.as_chunks::<8>().0.iter().map(|pair| {
         let [a, b, c, d, e, f, g, h] = *pair;
         (u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, g, h]))
     });
-    pairs.map(|(address, length)| Ok(guest.read(address, length).map(|_| (address, length))?)).collect()
+    let mut all = Vec::new();
+    for (address, length) in pairs {
+        guest.read(address, length)?;
+        if length > 0 {
+            all.push((address, length));
+        }
+    }
+    Ok(all)
 }
 
 fn write_stat(guest: &mut Guest<'_>, address: u32, stat: &Stat) -> Result<(), Errno> {

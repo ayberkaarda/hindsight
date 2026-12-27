@@ -14,9 +14,13 @@ Several instructions of a module can become one internal instruction. A line who
 
 ## Variables
 
-The place of a variable is a small program for a stack machine. The result is an address, a local or a global of the module, a constant, or several parts at different places. The type then tells how to read the bytes: numbers, characters, pointers, arrays, bit fields, structures, unions and enums. For Rust, the active variant of an enum is chosen by its tag, and `&str`, `String`, slices and `Vec` are shown by their content.
+The place of a variable is a small program for a stack machine. The result is an address, a local or a global of the module, a constant, or several parts at different places. The type then tells how to read the bytes: numbers, characters, pointers, arrays, bit fields, structures, unions and enums. For Rust, the active variant of an enum is chosen by its tag. If the program stores none, it is the only variant that can exist; if several could, there is no value. Also for Rust, `&str`, `String`, slices and `Vec` are shown by their content.
 
 All of this has limits for the depth, the number of items and the length of a text, because a damaged program can contain a list that never ends.
+
+### Several statics with one name
+
+In Rust each function can have its own `static CALLS`, and each module, too. A name means the static that is declared in the function itself. If there is none and several others have the name, the debug information does not tell which one a `use` has chosen, so the command lists them and asks for the name with its module, like `order::COUNT`. An answer always contains the full name if there are several.
 
 ### When there is no value, or a doubtful one
 
@@ -53,10 +57,11 @@ The path is followed at the moment of the question. If `account` itself changes 
 - `guests/rust/src/bin/shapes.rs` and `guests/c/shapes.c` contain values of all supported kinds. Every variable at every stop is compared with a reviewed snapshot, without and with optimisation. A value that has no mark must also be the same at both levels; this comparison found the wrong constants described above.
 - `corners.rs` and `corners.c` do the same for cases that are easily shown wrong: negative numbers in bit fields and tags, pointers with a length, names that hide each other, two files with one name, and variables that take turns in one place.
 - Steps in both directions are compared with a walk through a list of all executed instructions.
-- Debug information with random damage must lead to a value or an error, never to a crash, and memory for the index is limited to 1 GiB. Tables that many entries share are counted for each use, so a small file cannot make reading slow. The tests do this with some copies, and a fuzzer runs in CI.
+- Debug information with random damage must lead to a value or an error, never to a crash, and memory for the index is limited to 1 GiB. Tables that many entries share are counted for each use, so a small file cannot make reading slow. One question visits at most ten million entries. A type that needs more has no value: with only a part of its fields the value could be wrong. The tests do this with some copies, and a fuzzer runs in CI.
 
 ## Limits
 
 - DWARF in separate files is not read.
+- Before version 4, DWARF does not say whether an expression gives the address of a variable or its value. So with `-gdwarf-2` or `-gdwarf-3` only variables with a place in the frame or at a fixed address have a value. These are most variables without optimisation and few with it. Lines and functions are complete.
 - C++ is not tested. Its base classes are not shown.
 - Values of `HashMap` and other collections besides `Vec` are shown as the structures they consist of.

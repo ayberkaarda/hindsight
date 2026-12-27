@@ -298,15 +298,14 @@ impl<'s> Debug<'s> {
     }
 
     fn stack(&mut self, Frames { start_frame, levels }: &Frames) -> Result<Value, String> {
-        let state = self.session.state(&mut self.timeline, self.tick, &Cancel::default()).map_err(text)?;
-        let levels = if *levels == 0 { usize::MAX } else { *levels };
-        let frames: Vec<_> = state
-            .frames
+        let end = if *levels == 0 { usize::MAX } else { start_frame.saturating_add(*levels) };
+        let part = *start_frame..end;
+        let found = self.session.stack(&mut self.timeline, self.tick, part, &Cancel::default());
+        let (frames, total) = found.map_err(text)?;
+        let frames: Vec<_> = frames
             .iter()
-            .enumerate()
-            .skip(*start_frame)
-            .take(levels)
-            .map(|(number, frame)| {
+            .zip(*start_frame..)
+            .map(|(frame, number)| {
                 let mut view = json!({
                     "id": number + 1,
                     "name": if frame.inlined { format!("{} (inlined)", frame.function) } else { frame.function.clone() },
@@ -326,7 +325,7 @@ impl<'s> Debug<'s> {
                 view
             })
             .collect();
-        Ok(json!({ "stackFrames": frames, "totalFrames": state.frames.len() }))
+        Ok(json!({ "stackFrames": frames, "totalFrames": total }))
     }
 
     fn frame_variables(&mut self, id: usize) -> Result<Vec<VariableView>, String> {

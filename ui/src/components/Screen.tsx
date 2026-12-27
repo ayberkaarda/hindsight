@@ -26,8 +26,11 @@ function focusOf(target: EventTarget | null): Focus {
   return target instanceof HTMLSelectElement ? "field" : "other";
 }
 
-/** One listener for the whole page, so that a key works wherever the focus is. */
-function useKeys(run: (command: Command, focus: Focus) => void): void {
+/**
+ * One listener for the whole page, so that a key works wherever the focus is.
+ * `run` tells whether it uses the key. If not, it stays with the browser.
+ */
+function useKeys(run: (command: Command, focus: Focus) => boolean): void {
   const latest = useRef(run);
   useEffect(() => {
     latest.current = run;
@@ -38,9 +41,7 @@ function useKeys(run: (command: Command, focus: Focus) => void): void {
       if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
       const focus = focusOf(event.target);
       const command = commandOf(event, focus);
-      if (!command) return;
-      event.preventDefault();
-      latest.current(command, focus);
+      if (command && latest.current(command, focus)) event.preventDefault();
     };
     document.addEventListener("keydown", press);
     return () => {
@@ -96,7 +97,7 @@ export function Screen() {
   const source = useSource(frame?.file ?? null);
 
   useKeys((command, focus) => {
-    if (view === "about" && command !== "escape" && command !== "keys") return;
+    if (view === "about" && command !== "escape" && command !== "keys") return false;
     const { overview } = debug.get();
     switch (command) {
       case "tickBack":
@@ -144,6 +145,7 @@ export function Screen() {
       default:
         void debug.step(command);
     }
+    return true;
   });
 
   useEffect(() => {

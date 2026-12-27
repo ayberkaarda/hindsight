@@ -5,7 +5,7 @@
 use std::sync::{Arc, LazyLock};
 
 use hs_jit::Engine;
-use hs_vm::{Exit, Extern, Limits, Machine, Module, State, Store};
+use hs_vm::{Exit, Extern, GlobalType, Limits, LinkError, Machine, Module, State, Store, TableType, ValType};
 
 const LIMITS: Limits = Limits { memory_pages: 4, table_entries: 20, stack_slots: 300, call_depth: 20 };
 
@@ -168,4 +168,64 @@ fn the_upper_half_of_a_slot() {
         }
     }
     assert!(engine.compiled() > 0 || !Engine::is_supported());
+}
+
+/// The entries of an element segment can come from an imported global.
+#[test]
+fn a_restored_machine_has_the_same_element_segments() {
+    let text = r#"(module (import "host" "value" (global externref)) (table 1 externref)
+        (elem $values externref (global.get 0) (ref.null extern))
+        (func (export "f") (result externref)
+            (table.init $values (i32.const 0) (i32.const 0) (i32.const 1))
+            (table.get (i32.const 0))))"#;
+    let module = Arc::new(Module::new(&wat::parse_str(text).unwrap()).unwrap());
+    let start = |value| {
+        let mut store = Store::new(LIMITS);
+        let ty = GlobalType { value: ValType::ExternRef, mutable: false };
+        let global = store.add_global(ty, value).unwrap();
+        let instance = store.instantiate(&module, &[global]).unwrap();
+        let Some(Extern::Func(func)) = store.export(instance, "f") else { panic!("no function") };
+        let mut machine = Machine::new(store);
+        machine.call(func, &[]).unwrap();
+        machine
+    };
+    let (mut one, mut other) = (start(11), start(22));
+    other.restore(&one.state()).unwrap();
+    assert_eq!(one.state(), other.state());
+    assert_eq!((one.run(u64::MAX), one.results(1)), (Exit::Finished, &[11][..]));
+    assert_eq!((other.run(u64::MAX), other.results(1)), (Exit::Finished, &[11][..]));
+    assert_eq!(one.state(), other.state());
+}
+
+/// A list in a file is limited, so a store has the same limit.
+#[test]
+fn every_state_of_a_store_can_be_read_again() {
+    let limits = Limits { table_entries: 5_000, ..LIMITS };
+    let table = TableType { element: ValType::FuncRef, initial: 1, maximum: None };
+    let load = |text| Arc::new(Module::new(&wat::parse_str(text).unwrap()).unwrap());
+    let empty = load("(module)");
+    let mut instances = Store::new(limits);
+    let made = (0..5_000).take_while(|_| instances.instantiate(&empty, &[]).is_ok()).count();
+    assert_eq!(made, 1_000);
+    assert_eq!(instances.instantiate(&empty, &[]), Err(LinkError::Limit("instances")));
+    let mut tables = Store::new(limits);
+    let made = (0..5_000).take_while(|_| tables.add_table(table).is_ok()).count();
+    assert_eq!(made, 1_000);
+    let one = load("(module (table 1 funcref))");
+    assert_eq!(tables.instantiate(&one, &[]), Err(LinkError::Limit("tables")));
+    for store in [instances, tables] {
+        let state = Machine::new(store).state();
+        let bytes = postcard::to_allocvec(&state).unwrap();
+        assert_eq!(postcard::from_bytes::<State>(&bytes).as_ref(), Ok(&state));
+    }
+}
+
+#[test]
+fn a_memory_in_a_state_fits_its_type() {
+    let state = machine().state();
+    for (pages, fits) in [(1, true), (3, true), (4, false)] {
+        let mut changed = state.clone();
+        changed.memory_pages[0] = pages;
+        assert_eq!(machine().restore(&changed).is_ok(), fits, "{pages} pages");
+    }
 }

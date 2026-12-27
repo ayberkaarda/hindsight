@@ -8,7 +8,7 @@ An internal instruction has 12 bytes: the operation, three slot numbers `d`, `a`
 
 The lowering saves instructions in three ways:
 
-- `local.get` and constants write nothing. The instruction that uses the value reads the local directly or carries the constant. Before a local changes, and at the start of a block, waiting values are written to their slots.
+- `local.get` and constants write nothing. The instruction that uses the value reads the local directly or carries the constant. Before a local changes, and at the start of a block, waiting values are written to their slots. A write to a local always has an instruction, also `local.set 0 (local.get 0)`, because a search must find it.
 - A comparison right before a conditional branch becomes part of the branch.
 - An operation with a small constant has a form with an immediate value.
 
@@ -38,7 +38,7 @@ A slot number has 16 bits, and the stack has 65,536 slots behind its limit. `ent
 ## Determinism
 
 - WebAssembly leaves the bits of a computed NaN open. Here every computed NaN is the canonical one: `0x7fc00000` or `0x7ff8000000000000`.
-- Limits of memory, tables, stack and call depth are fixed numbers. They count all instances together and do not depend on the computer.
+- Limits of memory, tables, stack and call depth are fixed numbers. They count all instances together and do not depend on the computer. A memory never has more than 65,536 pages, and a store has at most 1,000 instances and 1,000 tables, so every state can be read from a file again.
 - Time, random numbers and files do not exist inside the machine.
 
 ## Hostile modules

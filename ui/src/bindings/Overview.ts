@@ -9,6 +9,11 @@ import type { SegmentView } from "./SegmentView";
  */
 export type Overview = { 
 /**
+ * The recording as it was named when it was opened. Nothing if it was not
+ * opened by its name
+ */
+path: string | null, 
+/**
  * Name of the module file
  */
 name: string, 

@@ -175,11 +175,11 @@ The same page at the width of a phone, in a browser window of that size.
 **Try it with the example.**
 
 1. Download the archive for Windows or Linux from the [latest release](https://github.com/ayberkaarda/hindsight/releases/latest) and unpack it. The programs are not signed, so Windows can show a warning. The Linux one needs glibc 2.39 or newer (Ubuntu 24.04).
-2. In its folder, record the example, which crashes, and open the recording. On Linux write `./hindsight`.
+2. In its folder, record the example, which crashes, and open the recording. The commands are the same in PowerShell and on Linux; the older Windows command prompt needs `hindsight` without `./`.
 
 ```sh
-hindsight record example/ledger.wasm
-hindsight serve ledger.hsr --source example
+./hindsight record example/ledger.wasm
+./hindsight serve ledger.hsr --source example
 ```
 
 3. Open the printed address in a browser and go to the crash. `account->next` is no address any more. Open `account` under *Variables* and ask who wrote `next`. The answer is line 19, which copies a label without looking at its size.
@@ -187,17 +187,17 @@ hindsight serve ledger.hsr --source example
 The same on the command line:
 
 ```console
-$ hindsight state ledger.hsr --variables
+$ ./hindsight state ledger.hsr --variables
 #0   largest_gap  ledger.c:38  0x502  s8 = i64.load [s8 + 16]
        account: struct account * = 0x11080 -> {label: "travel expen", next: 0x21736573 -> <outside of the memory>, ...
-$ hindsight find ledger.hsr --variable "account->next"
+$ ./hindsight find ledger.hsr --variable "account->next"
 tick 1082
 set_label  ledger.c:19  0x5bf  i32.store8 [s6 + 0], s5
 ```
 
 ### Your own program
 
-Programs are WebAssembly files for WASI preview 1, compiled with debug information: `cargo build --target wasm32-wasip1` for Rust, `clang --target=wasm32-wasip1 -g` of the [WASI SDK](https://github.com/WebAssembly/wasi-sdk) for C.
+Programs are WebAssembly files for WASI preview 1, compiled with debug information: `cargo build --target wasm32-wasip1` for Rust, `clang --target=wasm32-wasip1 -g` of the [WASI SDK](https://github.com/WebAssembly/wasi-sdk) for C. From here on, `hindsight` is on the path.
 
 ```sh
 hindsight record --dir ./data::/data --env MODE=test program.wasm argument

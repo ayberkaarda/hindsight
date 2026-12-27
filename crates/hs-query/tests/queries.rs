@@ -488,3 +488,26 @@ fn functions_and_their_locals() {
     let all: Vec<_> = all.iter().map(|one| (one.function, one.parameters, one.locals.clone())).collect();
     assert_eq!(all, [(2, 0, vec![3]), (1, 1, vec![4, 0, 5]), (0, 2, vec![7, 8, 9])]);
 }
+
+/// The slow way cannot see these writes, because they keep every pattern.
+#[test]
+fn a_local_that_is_written_to_itself_is_found() {
+    let text = r#"(module (memory 1) (func (export "_start") (local i32 i32)
+        (local.set 0 (i32.const 7))
+        (local.set 0 (local.get 0))
+        (local.set 1 (local.tee 0 (local.get 0)))))"#;
+    let (_folder, recording) = recorded(text, false);
+    let mut timeline = Timeline::new(&recording);
+    let cancel = Cancel::default();
+    let watch = Watch::Local { frame: 0, index: 0, parameter: false };
+    let mut writes = Vec::new();
+    // The function has returned at the very end.
+    let mut before = recording.end() - 1;
+    timeline.seek(before, &cancel).unwrap();
+    while let Some(tick) = timeline.last(&watch, before, &cancel).unwrap().tick {
+        writes.push(tick);
+        before = tick;
+    }
+    // enter, the constant, itself, itself again
+    assert_eq!(writes, [3, 2, 1, 0]);
+}

@@ -6,14 +6,15 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::Trap;
-use crate::memory::Memory;
+use crate::memory::{MOST_PAGES, Memory};
 use crate::module::{
     Constant, ElementSegment, Export, ExternType, FuncType, GlobalType, MemoryType, Module, SegmentMode,
     TableType, ValType,
 };
+use crate::state::MOST_LISTS;
 
 /// Limits that never depend on the machine, so that a program behaves the same
-/// everywhere.
+/// everywhere. A store also has at most 1,000 instances and 1,000 tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     /// Largest size of all memories together, in pages of 64 KiB
@@ -212,6 +213,9 @@ impl Store {
     }
 
     fn new_table(&mut self, ty: TableType, value: u64) -> Result<u32, LinkError> {
+        if self.tables.len() >= MOST_LISTS {
+            return Err(LinkError::Limit("tables"));
+        }
         self.free_entries =
             self.free_entries.checked_sub(ty.initial).ok_or(LinkError::Limit("table entries"))?;
         self.tables.push(Table { entries: vec![value; ty.initial as usize], ty });
@@ -219,6 +223,9 @@ impl Store {
     }
 
     fn new_memory(&mut self, ty: MemoryType) -> Result<u32, LinkError> {
+        if ty.initial > MOST_PAGES {
+            return Err(LinkError::Limit("memory"));
+        }
         self.free_pages = self.free_pages.checked_sub(ty.initial).ok_or(LinkError::Limit("memory"))?;
         self.memories.push(Memory::new(ty));
         Ok(self.memories.len() as u32 - 1)
@@ -315,18 +322,36 @@ impl Store {
         if let Some(ty) = module.memory {
             instance.memory = Some(self.new_memory(ty)?);
         }
-        let entries = |segment: &ElementSegment| {
-            segment.items.iter().map(|item| self.evaluate(&instance, *item)).collect()
-        };
-        instance.elements = module.elements.iter().map(entries).collect();
+        instance.elements = self.elements(&instance);
         instance.dropped_data = vec![false; module.data.len()];
         self.instances.push(instance);
         self.fill(number, module)?;
         Ok(number)
     }
 
+    /// The entries of all element segments of an instance.
+    fn elements(&self, instance: &Instance) -> Arc<[Box<[u64]>]> {
+        let entries = |segment: &ElementSegment| {
+            segment.items.iter().map(|item| self.evaluate(instance, *item)).collect()
+        };
+        instance.module.elements.iter().map(entries).collect()
+    }
+
+    /// Makes the element segments again after a constant global has changed.
+    pub(crate) fn renew_elements(&mut self) {
+        for index in 0..self.instances.len() {
+            self.instances[index].elements = self.elements(&self.instances[index]);
+        }
+    }
+
     /// Refuses a module before anything of it is created.
     fn check_limits(&self, module: &Module) -> Result<(), LinkError> {
+        if self.instances.len() >= MOST_LISTS {
+            return Err(LinkError::Limit("instances"));
+        }
+        if self.tables.len() + module.tables.len() > MOST_LISTS {
+            return Err(LinkError::Limit("tables"));
+        }
         if module.memory.is_some_and(|memory| memory.initial > self.free_pages) {
             return Err(LinkError::Limit("memory"));
         }
@@ -343,7 +368,6 @@ impl Store {
             if let SegmentMode::Active { target, offset } = segment.mode {
                 let start = self.evaluate(&self.instances[number], offset) as u32 as usize;
                 let instance = &mut self.instances[number];
-                instance.dropped_elements[index] = true;
                 let items = &instance.elements[index];
                 let table = &mut self.tables[instance.tables[target as usize] as usize];
                 table
@@ -351,6 +375,9 @@ impl Store {
                     .get_mut(start..start + items.len())
                     .ok_or(Trap::TableOutOfBounds)?
                     .copy_from_slice(items);
+                // Only now: a function in a shared table can still use the
+                // segment if it did not fit.
+                instance.dropped_elements[index] = true;
             } else if segment.mode == SegmentMode::Declared {
                 self.instances[number].dropped_elements[index] = true;
             }
@@ -359,9 +386,9 @@ impl Store {
             if let SegmentMode::Active { offset, .. } = segment.mode {
                 let start = self.evaluate(&self.instances[number], offset) as u32;
                 let instance = &mut self.instances[number];
-                instance.dropped_data[index] = true;
                 let memory = instance.memory.ok_or(Trap::MemoryOutOfBounds)?;
                 self.memories[memory as usize].write(start, &segment.bytes)?;
+                instance.dropped_data[index] = true;
             }
         }
         Ok(())

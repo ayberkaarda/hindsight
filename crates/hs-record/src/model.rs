@@ -1,9 +1,52 @@
 //! What a recording contains.
 
+use std::fmt;
+use std::marker::PhantomData;
+
 use hs_vm::{Limits, State, Trap};
+use serde::de::{Deserializer, Error, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::Hash;
+
+/// Most arguments, variables or directories of a program
+pub(crate) const MOST_TEXTS: usize = 1 << 20;
+/// Most results of a function, as in the specification of WebAssembly for the
+/// web
+pub(crate) const MOST_RESULTS: usize = 1_000;
+/// Most separate writes of one call
+pub(crate) const MOST_WRITES: usize = 1 << 20;
+/// Most memories of a program
+const MOST_MEMORIES: usize = 1_000;
+
+/// Reads a list that has at most `MOST` items. A byte in a file can become an
+/// item of 24 bytes in memory, so the size of the file is no limit.
+fn few<'de, D: Deserializer<'de>, T: Deserialize<'de>, const MOST: usize>(
+    input: D,
+) -> Result<Vec<T>, D::Error> {
+    struct Items<T, const MOST: usize>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const MOST: usize> Visitor<'de> for Items<T, MOST> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "at most {MOST} items")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut input: A) -> Result<Self::Value, A::Error> {
+            let mut items = Vec::new();
+            while let Some(item) = input.next_element()? {
+                if items.len() >= MOST {
+                    return Err(A::Error::invalid_length(items.len() + 1, &self));
+                }
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+
+    input.deserialize_seq(Items::<T, MOST>(PhantomData))
+}
 
 /// How the program was started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -11,10 +54,13 @@ pub struct Meta {
     /// Name of the module file, without its folder
     pub name: String,
     /// Arguments of the program
+    #[serde(deserialize_with = "few::<_, _, MOST_TEXTS>")]
     pub arguments: Vec<String>,
     /// Environment variables that the program could see
+    #[serde(deserialize_with = "few::<_, _, MOST_TEXTS>")]
     pub environment: Vec<(String, String)>,
     /// Names of the directories that the program could see
+    #[serde(deserialize_with = "few::<_, _, MOST_TEXTS>")]
     pub directories: Vec<String>,
     /// Limits of the machine
     pub limits: Limits,
@@ -40,6 +86,7 @@ pub enum Outcome {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Writes {
     /// Address and length of each write
+    #[serde(deserialize_with = "few::<_, _, MOST_WRITES>")]
     places: Vec<(u32, u32)>,
     bytes: Vec<u8>,
 }
@@ -87,6 +134,7 @@ pub struct Event {
     /// Position of the called function in the imports of the module
     pub import: u32,
     /// Its results
+    #[serde(deserialize_with = "few::<_, _, MOST_RESULTS>")]
     pub results: Vec<u64>,
     /// What it wrote into the memory
     pub writes: Writes,
@@ -171,8 +219,10 @@ pub struct Segment {
     /// Number of events from `start` up to `end`
     pub events: u64,
     /// Number of pages of 64 KiB of each memory at the end
+    #[serde(deserialize_with = "few::<_, _, MOST_MEMORIES>")]
     pub memory_pages: Vec<u32>,
     /// Pages written in this part, for each memory
+    #[serde(deserialize_with = "few::<_, _, MOST_MEMORIES>")]
     pub written: Vec<PageRuns>,
     /// Whether the snapshot at the end holds the complete memory
     pub complete: bool,

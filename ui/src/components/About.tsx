@@ -194,7 +194,7 @@ export function About() {
         <FileBanner />
         <NoteBanner />
         <div className="min-h-[166px] pt-9 narrow:pt-6 px-(--side) pl-[150px] narrow:pl-(--side)">
-          <p className="font-mono text-small text-quiet">{t("about.opened", { name: fileName(overview.name) })}</p>
+          <p className="font-mono text-small wrap-anywhere text-quiet">{t("about.opened", { name: fileName(overview.name) })}</p>
           {/* The page has a heading from the beginning. Only the place of a crash follows. */}
           <h1 tabIndex={-1} className="mt-1.5 max-w-[900px] text-page font-bold wrap-anywhere">{title}</h1>
           {ready && <p className="mt-2 max-w-[720px] text-lead wrap-anywhere">{body}</p>}

@@ -139,6 +139,8 @@ fn nearest(near: &[u32]) -> String {
 /// A recording with everything that does not depend on a tick.
 #[derive(Debug)]
 pub struct Session {
+    /// As it was given to [`Session::open`]
+    path: Option<PathBuf>,
     recording: Recording,
     symbols: Option<Symbols>,
     /// For each source file its place on this computer, if it is there
@@ -156,7 +158,7 @@ impl Session {
         let files = symbols.as_ref().map(Symbols::files).unwrap_or_default();
         let lines = symbols.as_ref().map(Symbols::last_lines).unwrap_or_default();
         let places = sources.resolve(files, &lines);
-        Self { recording, symbols, places }
+        Self { path: None, recording, symbols, places }
     }
 
     /// Opens a file.
@@ -165,7 +167,7 @@ impl Session {
     ///
     /// Returns [`OpenError`] if it cannot be used at all.
     pub fn open(path: &Path, sources: &Sources) -> Result<Self, OpenError> {
-        Ok(Self::new(Recording::open(path)?, sources))
+        Ok(Self { path: Some(path.to_owned()), ..Self::new(Recording::open(path)?, sources) })
     }
 
     /// The recording.

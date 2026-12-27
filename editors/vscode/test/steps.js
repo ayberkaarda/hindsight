@@ -32,12 +32,12 @@ exports.run = async () => {
 
   const position = new vscode.Position(line('open_account("travel') - 1, 0);
   vscode.debug.addBreakpoints([new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(file), position))]);
+  // Without sources the breakpoint is only found if the folder of the workspace is used.
   const configuration = {
     type: "hindsight",
     request: "launch",
     name: "test",
     recording: process.env.RECORDING,
-    sources: [folder.uri.fsPath],
   };
   const start = async () => assert(await vscode.debug.startDebugging(folder, configuration));
   assert.deepStrictEqual(await stop(start), ["exception", "largest_gap", line("llabs(")]);

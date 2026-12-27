@@ -76,3 +76,24 @@ fn memory_and_calls() {
            (i32.add (call $store (local.get $at)) (call $store (i32.const 64))))"
     ));
 }
+
+/// A write that keeps the value is a write, so it needs an instruction.
+#[test]
+fn a_local_can_be_written_to_itself() {
+    insta::assert_snapshot!(listing(
+        "(func $keep (param $a i32) (result i32)
+           (local.set $a (local.get $a))
+           (local.get $a)
+           (local.tee $a (local.get $a))
+           (i32.add))"
+    ));
+}
+
+#[test]
+fn constants_of_different_value_look_different() {
+    insta::assert_snapshot!(listing(
+        "(func $constants (result i64 i64 i32 i32 i64 f32)
+           (i64.const 0xffffffff) (i64.const -1) (i32.const -1) (i32.const 7)
+           (i64.const 0x100000000) (f32.const -0))"
+    ));
+}

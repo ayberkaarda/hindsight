@@ -57,6 +57,6 @@
       }
     ]
   },
-  "scripts": { "test": "node test/run.mjs" },
+  "scripts": { "unit": "node --test test/configuration.test.mjs", "test": "node --run unit && node test/run.mjs" },
   "devDependencies": { "@vscode/test-electron": "4.0.0" }
 }
