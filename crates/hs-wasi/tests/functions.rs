@@ -34,6 +34,7 @@ const INVAL: u16 = 28;
 const ISDIR: u16 = 31;
 const LOOP: u16 = 32;
 const NOENT: u16 = 44;
+const NOTDIR: u16 = 54;
 const NOTCAPABLE: u16 = 76;
 
 const CREATE: u64 = 1;
@@ -234,6 +235,27 @@ fn a_renamed_directory_stays_open() {
     system.at("path_create_directory", ROOT, "a").unwrap();
     system.at("path_create_directory", directory, "c").unwrap();
     assert!(folder.path().join("z/b/c").exists());
+}
+
+/// A name with a slash behind it is a directory.
+#[test]
+fn a_slash_at_the_end() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut system = System::new(&[(folder.path(), "/")]);
+    for path in ["new/", "new/."] {
+        assert_eq!(system.open(ROOT, path, CREATE, WRITE, 0), Err(ISDIR), "{path}");
+        assert_eq!(system.open(ROOT, path, 0, READ, 0), Err(NOENT), "{path}");
+    }
+    assert_eq!(system.list(ROOT).unwrap(), [".", ".."]);
+    system.open(ROOT, "file", CREATE, WRITE, 0).unwrap();
+    for (from, to) in [("file", "other/"), ("file", "other/."), ("file/", "other")] {
+        assert_eq!(system.rename(ROOT, from, to), Err(NOTDIR), "{from} to {to}");
+    }
+    assert_eq!(system.open(ROOT, "file/", CREATE, WRITE, 0), Err(NOTDIR));
+    assert_eq!(system.list(ROOT).unwrap(), [".", "..", "file"]);
+    system.at("path_create_directory", ROOT, "folder/").unwrap();
+    system.rename(ROOT, "folder/", "other/").unwrap();
+    system.open(ROOT, "other/", DIRECTORY, READ, 0).unwrap();
 }
 
 #[test]

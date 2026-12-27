@@ -10,6 +10,7 @@ use hs_vm::{FuncType, ValType};
 use crate::Wasi;
 use crate::errno::Errno;
 use crate::files::{self, FileType, Item, Mode, SEEK, Stat, TELL, WRITE};
+use crate::path::means_directory;
 
 /// Most bytes that one call reads or writes. Programs must accept shorter
 /// results, and the recorder keeps every read byte.
@@ -247,7 +248,8 @@ impl Wasi {
                 files::set_times(&file, long(4), long(5), arg(6) as u16)?;
             }
             Function::PathOpen => {
-                let place = files.place(arg(0), &path(guest, 2)?)?;
+                let path = path(guest, 2)?;
+                let place = files.place(arg(0), &path)?;
                 // The result must have a place before a file is created.
                 guest.read(arg(8), 4)?;
                 let how = arg(4);
@@ -260,6 +262,14 @@ impl Wasi {
                     rights: long(5),
                     inheriting: long(6),
                 };
+                // Only a file can be created here.
+                if mode.create
+                    && !mode.directory
+                    && means_directory(&path)
+                    && place.metadata().err() == Some(Errno::NOENT)
+                {
+                    return Err(Errno::ISDIR);
+                }
                 let number = files.open(place, mode)?;
                 guest.write(arg(8), &number.to_le_bytes())?;
             }
@@ -280,7 +290,11 @@ impl Wasi {
             }
             Function::PathRename => {
                 let from = files.place(arg(0), &path(guest, 1)?)?;
-                let to = files.place(arg(3), &path(guest, 4)?)?;
+                let target = path(guest, 4)?;
+                let to = files.place(arg(3), &target)?;
+                if means_directory(&target) && !from.metadata()?.is_dir() {
+                    return Err(Errno::NOTDIR);
+                }
                 files.rename(&from, &to)?;
             }
             Function::PathUnlinkFile => {
