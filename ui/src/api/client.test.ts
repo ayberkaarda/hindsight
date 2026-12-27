@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { request, takeToken } from "./client.ts";
+import { onNewToken, request, takeToken } from "./client.ts";
 
 const answer = (status: number, body: string) =>
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status })));
@@ -16,6 +16,19 @@ describe("the token", () => {
     expect(takeToken()).toBe("abc");
     expect(location.hash).toBe("");
     expect(takeToken()).toBe("abc");
+  });
+
+  it("is taken from an address that is opened in the same tab", () => {
+    const reload = vi.fn();
+    onNewToken(reload);
+    history.replaceState(null, "", "/#other");
+    dispatchEvent(new Event("hashchange"));
+    expect(reload).not.toHaveBeenCalled();
+    history.replaceState(null, "", "/#token=new");
+    dispatchEvent(new Event("hashchange"));
+    expect(reload).toHaveBeenCalledOnce();
+    expect(location.hash).toBe("");
+    expect(takeToken()).toBe("new");
   });
 
   it("is empty without a start address", () => {
