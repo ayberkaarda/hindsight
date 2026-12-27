@@ -145,6 +145,11 @@ pub(crate) fn function<R: WasmModuleResources>(
         let operator = reader.read()?;
         validator.op(offset, &operator)?;
         lowering.offset = position(offset)?;
+        let range = body.range().start;
+        let bytes = (offset - range) as usize..(reader.original_position() - range) as usize;
+        if has_long_memory(&operator, &body.as_bytes()[bytes]) {
+            return Err(ModuleError::Unsupported { feature: "multi memory".to_owned(), offset });
+        }
         lowering.operator(&operator)?;
     }
     reader.finish()?;
@@ -798,6 +803,20 @@ impl Lowering<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether a bulk instruction has more than a single zero byte where the number
+/// of a memory is. The parser accepts every form of the number zero there, but
+/// WebAssembly 2.0 does not.
+fn has_long_memory(operator: &Operator<'_>, bytes: &[u8]) -> bool {
+    let memories = match operator {
+        Operator::MemoryCopy { .. } => 2,
+        Operator::MemoryFill { .. } | Operator::MemoryInit { .. } => 1,
+        _ => return false,
+    };
+    // The numbers are at the end. Before a byte that begins a new number, the
+    // highest bit is not set.
+    bytes.iter().rev().skip(1).take(memories).any(|byte| byte & 0x80 != 0)
 }
 
 /// Two indexes in one entry of the pool, see [`Op::TableCopy`].

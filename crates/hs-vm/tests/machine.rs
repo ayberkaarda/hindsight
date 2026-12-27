@@ -323,3 +323,30 @@ fn the_size_of_a_file_does_not_hide_the_missing_feature() {
     let error = Module::new(&wat::parse_str(two).unwrap()).unwrap_err();
     assert!(matches!(error, ModuleError::Unsupported { .. }), "{error}");
 }
+
+/// WebAssembly 2.0 has a zero byte where the number of a memory comes later.
+#[test]
+fn bulk_instructions_have_a_single_zero_for_the_memory() {
+    let accepted: [&[u8]; 4] = [
+        &[0xfc, 11, 0],
+        // Only the number of the memory must be short.
+        &[0xfc, 0x8b, 0, 0],
+        &[0xfc, 10, 0, 0],
+        &[0xfc, 8, 0x80, 0, 0],
+    ];
+    let refused: [&[u8]; 4] =
+        [&[0xfc, 11, 0x80, 0], &[0xfc, 10, 0x80, 0, 0], &[0xfc, 10, 0, 0x80, 0], &[0xfc, 8, 0, 0x80, 0]];
+    let load = |instruction: &[u8]| {
+        let code = [&[0x41, 0, 0x41, 0, 0x41, 0], instruction, &[0x0b]].concat();
+        Module::new(&with_code(&code))
+    };
+    for instruction in accepted {
+        assert_eq!(load(instruction).err(), None, "{instruction:x?}");
+    }
+    for instruction in refused {
+        let Err(ModuleError::Unsupported { feature, .. }) = load(instruction) else {
+            panic!("{instruction:x?} is accepted");
+        };
+        assert_eq!(feature, "multi memory", "{instruction:x?}");
+    }
+}
