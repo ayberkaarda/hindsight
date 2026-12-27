@@ -72,6 +72,12 @@ impl Editor {
         response["message"].as_str().unwrap().to_owned()
     }
 
+    /// Whether the editor shows the error of a request in a window of its own.
+    fn alarms(&mut self, command: &str, arguments: Value) -> bool {
+        self.send(command, arguments);
+        self.response(command)["body"]["error"]["showUser"].as_bool().unwrap()
+    }
+
     fn event(&mut self, name: &str) -> Value {
         let event = if self.events.is_empty() { self.read() } else { self.events.remove(0) };
         assert_eq!(event["event"], name, "{event}");
@@ -167,6 +173,7 @@ fn from_the_crash_backwards_to_the_faulty_line() {
     let missing = json!({ "recording": folder.path().join("missing.hsr") });
     assert!(editor.refused("launch", missing).contains("missing.hsr"));
     assert!(editor.refused("launch", json!({})).contains("recording"));
+    assert!(editor.alarms("launch", json!({})));
     editor.ask("launch", json!({ "recording": recording, "sources": [guests()] }));
     editor.event("initialized");
     let lines = json!([{ "line": line("/* 16 letters */") }, { "line": 9999 }]);
@@ -202,6 +209,8 @@ fn from_the_crash_backwards_to_the_faulty_line() {
     let hover = editor.ask("evaluate", json!({ "expression": "account->next", "frameId": 1 }));
     assert_eq!(hover["result"], named(&parts, "next")["value"]);
     assert!(editor.refused("evaluate", json!({ "expression": "nothing", "frameId": 1 })).contains("nothing"));
+    // Moving the mouse over any word asks for its value.
+    assert!(!editor.alarms("evaluate", json!({ "expression": "nothing", "frameId": 1 })));
     let info = editor.ask("dataBreakpointInfo", json!({ "variablesReference": account, "name": "next" }));
     let data = json!({ "breakpoints": [{ "dataId": info["dataId"] }] });
     assert_eq!(editor.ask("setDataBreakpoints", data)["breakpoints"][0]["verified"], true);
@@ -209,6 +218,7 @@ fn from_the_crash_backwards_to_the_faulty_line() {
     assert_eq!(editor.go("reverseContinue"), fault);
     // Values of the earlier position are gone.
     assert!(editor.refused("variables", json!({ "variablesReference": account })).contains("earlier"));
+    assert!(!editor.alarms("variables", json!({ "variablesReference": account })));
 
     // The place is written once per letter, before that at the breakpoint.
     for _ in 0..3 {

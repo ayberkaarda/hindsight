@@ -66,7 +66,8 @@ impl<W: Write> Output<W> {
         self.write(serde_json::json!({ "type": "event", "event": name, "body": body }))
     }
 
-    /// Answers a request. An error is shown to the user.
+    /// Answers a request. The editor shows an error in a window, but not one of
+    /// a value: it asks for those by itself and has a place for the error.
     pub(crate) fn respond(&mut self, request: &Request, result: Result<Value, String>) -> io::Result<()> {
         let mut message = serde_json::json!({
             "type": "response",
@@ -74,12 +75,13 @@ impl<W: Write> Output<W> {
             "command": request.command,
             "success": result.is_ok(),
         });
+        let show = !matches!(request.command.as_str(), "evaluate" | "variables");
         match result {
             Ok(body) => message["body"] = body,
             Err(text) => {
                 // Braces mark placeholders in this format.
                 message["body"] = serde_json::json!({
-                    "error": { "id": 1, "format": "{text}", "variables": { "text": text }, "showUser": true }
+                    "error": { "id": 1, "format": "{text}", "variables": { "text": text }, "showUser": show }
                 });
                 message["message"] = text.into();
             }
