@@ -11,6 +11,9 @@ use crate::ask::Subject;
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct Overview {
+    /// The recording as it was named when it was opened. Nothing if it was not
+    /// opened by its name
+    pub path: Option<String>,
     /// Name of the module file
     pub name: String,
     /// Arguments of the program, without its name

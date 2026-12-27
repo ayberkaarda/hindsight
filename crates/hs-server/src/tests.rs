@@ -156,10 +156,12 @@ async fn json(shared: &Arc<Shared>, path: &str, body: Option<&str>) -> (StatusCo
 
 #[tokio::test]
 async fn a_recording_can_be_asked() {
-    let (_folder, shared) = with_recording(1000).await;
+    let (folder, shared) = with_recording(1000).await;
     let (status, overview) = json(&shared, "/api/recording", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(overview["outcome"], serde_json::json!({"kind": "trapped", "trap": "divisionByZero"}));
+    let path = overview["path"].as_str().unwrap();
+    assert!(path.starts_with(folder.path().to_str().unwrap()) && path.ends_with("count.hsr"), "{path}");
     let end = overview["end"].as_u64().unwrap();
 
     let (_, state) = json(&shared, &format!("/api/state?tick={end}"), None).await;

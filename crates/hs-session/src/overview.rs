@@ -26,6 +26,7 @@ impl Session {
             recording.segments().next_back().map_or(0, |segment| segment.memory_pages.iter().sum::<u32>());
         let files = self.symbols().map(|symbols| symbols.files()).unwrap_or_default();
         Overview {
+            path: self.path.as_ref().map(|path| path.display().to_string()),
             name: meta.name.clone(),
             arguments: meta.arguments.get(1..).unwrap_or_default().to_vec(),
             environment: meta.environment.iter().map(|(name, _)| name.clone()).collect(),

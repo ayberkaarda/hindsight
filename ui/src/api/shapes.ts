@@ -47,6 +47,7 @@ const outcome = z.discriminatedUnion("kind", [
 ]);
 
 export const overviewShape = z.object({
+  path: text.nullable(),
   name: text,
   arguments: z.array(text),
   environment: z.array(text),

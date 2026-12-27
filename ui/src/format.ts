@@ -42,3 +42,10 @@ export const readable = (text: string): string => text.replace(/[\p{Bidi_Control
 
 /** The last part of a path. */
 export const fileName = (path: string): string => readable(path.split(/[/\\]/).at(-1) ?? path);
+
+/** A file as a command names it. Quotes are the same in PowerShell and in the shells of Linux. */
+export function argument(path: string): string {
+  if (/^[\p{L}\p{N}_./\\:+-]+$/u.test(path)) return path;
+  // Between double quotes these characters would have a meaning.
+  return /["$`!]/.test(path) ? `'${readable(path)}'` : `"${readable(path)}"`;
+}
