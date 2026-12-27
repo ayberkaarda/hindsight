@@ -1,5 +1,7 @@
 //! The functions that are being executed.
 
+use std::ops::Range;
+
 use hs_query::{Cancel, Position, Scene, Timeline, address, frames};
 use hs_record::Program;
 use hs_symbols::{Frame, Symbols};
@@ -9,7 +11,7 @@ use crate::names::function;
 use crate::view::{AccessView, FrameView, StateView};
 use crate::{Session, SessionError};
 
-/// Most functions of a state that are shown.
+/// Most functions in a [`StateView`].
 const MOST_FRAMES: usize = 200;
 
 /// A function of the source that is being executed.
@@ -68,17 +70,32 @@ impl Session {
         tick: u64,
         cancel: &Cancel,
     ) -> Result<StateView, SessionError> {
+        let (frames, _) = self.stack(timeline, tick, 0..MOST_FRAMES, cancel)?;
+        let program = &timeline.state().program;
+        Ok(StateView { tick, frames, depth: program.machine.depth() as u32, access: access(program) })
+    }
+
+    /// A part of the functions that are being executed, innermost first, and
+    /// the number of all of them. Until the outermost one is part of the
+    /// answer there can be more, because inlined functions further out are not
+    /// counted yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError`] if there is no such tick.
+    pub fn stack(
+        &self,
+        timeline: &mut Timeline<'_>,
+        tick: u64,
+        part: Range<usize>,
+        cancel: &Cancel,
+    ) -> Result<(Vec<FrameView>, usize), SessionError> {
         let program = &timeline.seek(tick, cancel)?.program;
         let module = program.module();
         let positions = frames(program);
-        let calls = some_calls(module, self.symbols(), &positions, MOST_FRAMES);
-        let shown = calls.iter().take(MOST_FRAMES).map(|call| self.frame(module, call));
-        Ok(StateView {
-            tick,
-            frames: shown.collect(),
-            depth: program.machine.depth() as u32,
-            access: access(program),
-        })
+        let calls = some_calls(module, self.symbols(), &positions, part.end);
+        let shown = calls.iter().take(part.end).skip(part.start).map(|call| self.frame(module, call));
+        Ok((shown.collect(), calls.len() + positions.len().saturating_sub(part.end)))
     }
 
     fn frame(&self, module: &Module, call: &Call<'_>) -> FrameView {

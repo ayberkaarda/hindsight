@@ -306,6 +306,32 @@ fn every_write_stops_a_run_once() {
 }
 
 #[test]
+fn a_deep_call_stack_is_complete() {
+    let text = r#"(module
+        (func $deeper (param i32)
+            (if (i32.eqz (local.get 0)) (then unreachable))
+            (call $deeper (i32.sub (local.get 0) (i32.const 1))))
+        (func $main (export "_start") (call $deeper (i32.const 500))))"#;
+    let folder = tempfile::tempdir().unwrap();
+    let mut editor = Editor::open(&record_program(folder.path(), &wat::parse_str(text).unwrap()));
+    let mut part = |start: usize, levels: usize| {
+        let range = json!({ "threadId": 1, "startFrame": start, "levels": levels });
+        let stack = editor.ask("stackTrace", range);
+        let frames = stack["stackFrames"].as_array().unwrap().clone();
+        assert_eq!(stack["totalFrames"], 502);
+        let names: Vec<_> = frames.iter().map(|frame| frame["name"].as_str().unwrap().to_owned()).collect();
+        assert!(frames.iter().zip(start + 1..).all(|(frame, id)| frame["id"] == id));
+        (names.len(), names.last().cloned().unwrap_or_default())
+    };
+    assert_eq!(part(0, 20), (20, "deeper".to_owned()));
+    assert_eq!(part(490, 20), (12, "main".to_owned()));
+    assert_eq!(part(0, 0), (502, "main".to_owned()));
+    assert_eq!(part(600, 20).0, 0);
+    let variables = editor.ask("variables", json!({ "variablesReference": 501 }));
+    assert_eq!(variables["variables"][0]["value"], "500");
+}
+
+#[test]
 fn values_that_cannot_be_watched() {
     let folder = tempfile::tempdir().unwrap();
     let mut editor = Editor::open(&c_program(folder.path(), "places"));
