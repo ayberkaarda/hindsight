@@ -128,6 +128,13 @@ impl Symbols {
         frames
     }
 
+    /// The name of the function of the module at an address, as in
+    /// [`Self::frames`].
+    #[must_use]
+    pub fn name_at(&self, address: u32) -> Option<String> {
+        self.function(address).map(|entry| self.function_name(entry))
+    }
+
     fn function_name(&self, entry: Entry) -> String {
         let linkage =
             self.inherited(entry, dw::DW_AT_linkage_name).and_then(|(unit, name)| self.string(unit, name));

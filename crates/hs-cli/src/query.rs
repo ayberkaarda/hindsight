@@ -251,7 +251,10 @@ pub(crate) fn find(options: &Find) -> Result<(), CliError> {
         session.ask(&mut timeline, &subject, direction, tick, &cancel)?
     } else {
         let code = if let Some(name) = &target.function {
-            functions(module, name)?.into_iter().map(|index| module.functions()[index].code.start).collect()
+            functions(module, session.symbols(), name)?
+                .into_iter()
+                .map(|index| module.functions()[index].code.start)
+                .collect()
         } else if let Some(offset) = target.offset {
             vec![instruction(module, offset)?]
         } else if let Some((file, line)) = &target.line {
@@ -324,8 +327,9 @@ fn values(module: &Module, position: &Position) -> Vec<String> {
 }
 
 /// The positions of the functions with a body that have a name, ascending. More
-/// than one can have the same name.
-fn functions(module: &Module, wanted: &str) -> Result<Vec<usize>, CliError> {
+/// than one can have the same name. Names of the source count, which `state`
+/// shows, and those of the module.
+fn functions(module: &Module, symbols: Option<&Symbols>, wanted: &str) -> Result<Vec<usize>, CliError> {
     let imported = module.imported_funcs();
     let count = module.functions().len();
     if let Ok(number) = wanted.parse::<u32>() {
@@ -335,21 +339,35 @@ fn functions(module: &Module, wanted: &str) -> Result<Vec<usize>, CliError> {
             .map(|defined| vec![defined])
             .ok_or_else(|| CliError::Question(format!("function {number} has no code in the module")));
     }
-    let names =
-        || (0..count).filter_map(|index| Some((index, module.function_name(imported + index as u32)?)));
-    let equal: Vec<_> = names().filter(|(_, name)| *name == wanted).map(|(index, _)| index).collect();
+    let source = |index: usize| {
+        let start = module.functions()[index].code.start;
+        symbols?.name_at(hs_query::address(module, start)?)
+    };
+    let names: Vec<(usize, Vec<String>)> = (0..count)
+        .map(|index| {
+            let own = module.function_name(imported + index as u32).map(str::to_owned);
+            (index, source(index).into_iter().chain(own).collect())
+        })
+        .collect();
+    let with = |fits: &dyn Fn(&str) -> bool| {
+        names.iter().filter(|(_, names)| names.iter().any(|name| fits(name))).collect::<Vec<_>>()
+    };
+    let equal = with(&|name| name == wanted);
     if !equal.is_empty() {
-        return Ok(equal);
+        return Ok(equal.into_iter().map(|(index, _)| *index).collect());
     }
-    let matching: Vec<_> = names().filter(|(_, name)| name.contains(wanted)).collect();
+    let matching = with(&|name| name.contains(wanted));
     match matching[..] {
-        [(index, _)] => Ok(vec![index]),
+        [(index, _)] => Ok(vec![*index]),
         [] => Err(CliError::Question(format!("no function has {wanted} in its name"))),
         _ => {
             let shown: Vec<_> = matching
                 .iter()
                 .take(8)
-                .map(|(index, name)| format!("\n  {} {}", imported + *index as u32, printable(name)))
+                .map(|(index, names)| {
+                    let name = names.first().map(|name| printable(name)).unwrap_or_default();
+                    format!("\n  {} {name}", imported + *index as u32)
+                })
                 .collect();
             let count = matching.len();
             Err(CliError::Question(format!(
