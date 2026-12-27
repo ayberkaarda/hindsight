@@ -42,3 +42,4 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-27 | A second thread for questions, without kept states, helps while the first one is busy. | A short question of another tab must not wait for a long one. Interrupting the long one would lose its work. |
 | 2026-12-27 | A name that several statics have is refused outside of the function that declares one, and the answer lists the full names. | A `use` can choose any of them, and the debug information does not contain it. |
 | 2026-12-27 | `--force` writes the new recording beside the old one and moves it at the end. | A recording that breaks must not destroy a good one. What it has so far stays in its own file and can be opened. |
+| 2026-12-27 | One call fills at most 65,536 buffers, and a request for more than 64 MiB of random numbers fails. | A recording holds every write of a call. Shorter reads are allowed, but shorter random numbers are not. |
