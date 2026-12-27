@@ -53,7 +53,7 @@ The path is followed at the moment of the question. If `account` itself changes 
 - `guests/rust/src/bin/shapes.rs` and `guests/c/shapes.c` contain values of all supported kinds. Every variable at every stop is compared with a reviewed snapshot, without and with optimisation. A value that has no mark must also be the same at both levels; this comparison found the wrong constants described above.
 - `corners.rs` and `corners.c` do the same for cases that are easily shown wrong: negative numbers in bit fields and tags, pointers with a length, names that hide each other, two files with one name, and variables that take turns in one place.
 - Steps in both directions are compared with a walk through a list of all executed instructions.
-- Debug information with random damage must lead to a value or an error, never to a crash, and memory for the index is limited to 1 GiB. Tables that many entries share are counted for each use, so a small file cannot make reading slow. The tests do this with some copies, and a fuzzer runs in CI.
+- Debug information with random damage must lead to a value or an error, never to a crash, and memory for the index is limited to 1 GiB. Tables that many entries share are counted for each use, so a small file cannot make reading slow. One question visits at most ten million entries. A type that needs more has no value: with only a part of its fields the value could be wrong. The tests do this with some copies, and a fuzzer runs in CI.
 
 ## Limits
 

@@ -5,6 +5,7 @@ use gimli::{AttributeValue, constants as dw};
 
 use crate::index::{Entry, Symbols};
 use crate::locate::{Machine, Missing, Storage};
+use crate::question::Question;
 use crate::scope::{Found, Frame, Variable};
 use crate::value::{Budget, Value, tuple_field};
 
@@ -74,6 +75,18 @@ impl Symbols {
     ///
     /// Returns [`PathError`] if the path leads to nothing.
     pub fn follow(
+        &self,
+        path: &str,
+        address: u32,
+        frame: Option<&Frame>,
+        machine: &dyn Machine,
+    ) -> Result<Variable, PathError> {
+        Question::new(self).follow(path, address, frame, machine)
+    }
+}
+
+impl Question<'_> {
+    fn follow(
         &self,
         path: &str,
         address: u32,
@@ -163,7 +176,8 @@ impl Symbols {
                 let mut here = here;
                 for _ in 0..8 {
                     // The parts of a Rust pointer with a length
-                    if self.fields(self.plain(here.ty)).iter().any(|field| field.name == *name) {
+                    let fields = self.fields(self.plain(here.ty)).unwrap_or_default();
+                    if fields.iter().any(|field| field.name == *name) {
                         break;
                     }
                     match self.target(&here, machine)? {
@@ -175,7 +189,7 @@ impl Symbols {
                 let plain = self.plain(here.ty);
                 let variant = self.variant(plain, &here.storage, here.offset, machine).map_err(missing)?;
                 let (ty, start) = variant.map_or((plain, here.offset), |(_, ty, start)| (ty, start));
-                let fields = self.fields(ty);
+                let fields = self.fields(ty).ok_or_else(|| missing(Missing::Unsupported))?;
                 let named = |name: &str| fields.iter().find(|field| field.name == name);
                 let field = named(name)
                     .or_else(|| fields.iter().find(|field| tuple_field(&field.name) == Some(name)));
@@ -238,7 +252,8 @@ impl Symbols {
             Some(dw::DW_TAG_pointer_type | dw::DW_TAG_reference_type | dw::DW_TAG_rvalue_reference_type)
         ) {
             // A pointer of Rust to a structure that ends with a slice
-            let fields = if self.is_rust(plain) { self.fields(plain) } else { Vec::new() };
+            let fields =
+                if self.is_rust(plain) { self.fields(plain).unwrap_or_default() } else { Vec::new() };
             return match &fields[..] {
                 [data, length] if data.name == "data_ptr" && length.name == "length" => {
                     let start = data.offset.and_then(|offset| offset.checked_add(here.offset));

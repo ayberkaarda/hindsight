@@ -4,8 +4,9 @@ use std::fmt;
 
 use gimli::{AttributeValue, constants as dw};
 
-use crate::index::{Entry, Symbols};
+use crate::index::Entry;
 use crate::locate::{Machine, Missing, Storage};
+use crate::question::Question;
 
 /// A value of the program.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,7 +88,6 @@ const MOST_ITEMS: u64 = 100;
 const MOST_TEXT: u64 = 1_000;
 /// Nested values, also through pointers
 const MOST_DEPTH: u32 = 6;
-const MOST_FIELDS: usize = 1_000;
 
 /// A field of a structure.
 #[derive(Debug, Clone)]
@@ -100,7 +100,7 @@ pub(crate) struct Field {
     pub bits: Option<(u64, u64)>,
 }
 
-impl Symbols {
+impl Question<'_> {
     /// The entry behind typedefs and qualifiers.
     pub(crate) fn plain(&self, ty: Entry) -> Entry {
         let mut ty = ty;
@@ -131,22 +131,6 @@ impl Symbols {
         self.die(entry).map(|die| die.tag())
     }
 
-    /// Direct children of an entry.
-    fn children(&self, entry: Entry) -> Vec<(Entry, dw::DwTag)> {
-        let mut all = Vec::new();
-        let Ok(mut entries) = self.units[entry.unit].entries_at_offset(entry.offset) else { return all };
-        let Ok(Some(start)) = entries.next_dfs().map(|die| die.map(|die| die.depth())) else { return all };
-        while let Ok(Some(die)) = entries.next_dfs() {
-            if die.depth() <= start || all.len() >= MOST_FIELDS {
-                break;
-            }
-            if die.depth() == start + 1 {
-                all.push((Entry { unit: entry.unit, offset: die.offset() }, die.tag()));
-            }
-        }
-        all
-    }
-
     /// The size of a type in bytes.
     pub(crate) fn size(&self, ty: Entry) -> Option<u64> {
         let mut factor = 1_u64;
@@ -157,7 +141,7 @@ impl Symbols {
             }
             match self.tag(ty)? {
                 dw::DW_TAG_array_type => {
-                    for length in self.lengths(ty) {
+                    for length in self.lengths(ty)? {
                         factor = factor.checked_mul(length?)?;
                     }
                     ty = self.plain(self.type_of(ty)?);
@@ -172,15 +156,15 @@ impl Symbols {
         None
     }
 
-    /// Lengths of the dimensions of an array.
-    fn lengths(&self, array: Entry) -> Vec<Option<u64>> {
-        let ranges = self.children(array).into_iter().filter(|(_, tag)| *tag == dw::DW_TAG_subrange_type);
-        ranges
-            .map(|(range, _)| {
-                self.number(range, dw::DW_AT_count)
-                    .or_else(|| self.number(range, dw::DW_AT_upper_bound)?.checked_add(1))
-            })
-            .collect()
+    /// Lengths of the dimensions of an array. Nothing if they cannot be read.
+    fn lengths(&self, array: Entry) -> Option<Vec<Option<u64>>> {
+        let children = self.children(array)?;
+        let ranges = children.iter().filter(|(_, tag)| *tag == dw::DW_TAG_subrange_type);
+        let lengths = ranges.map(|(range, _)| {
+            self.number(*range, dw::DW_AT_count)
+                .or_else(|| self.number(*range, dw::DW_AT_upper_bound)?.checked_add(1))
+        });
+        Some(lengths.collect())
     }
 
     /// The type of the items of an array and the lengths of its dimensions.
@@ -188,7 +172,7 @@ impl Symbols {
         if self.tag(array)? != dw::DW_TAG_array_type {
             return None;
         }
-        Some((self.type_of(array)?, self.lengths(array).into_iter().collect::<Option<_>>()?))
+        Some((self.type_of(array)?, self.lengths(array)?.into_iter().collect::<Option<_>>()?))
     }
 
     /// The name of a type as in the source.
@@ -223,13 +207,13 @@ impl Symbols {
                 Some(dw::DW_TAG_const_type | dw::DW_TAG_volatile_type | dw::DW_TAG_restrict_type) => {}
                 Some(dw::DW_TAG_array_type) if self.is_rust(ty) => {
                     let Some(item) = self.type_of(ty) else { break };
-                    let lengths = self.lengths(ty).into_iter().rev();
+                    let lengths = self.lengths(ty).unwrap_or_default().into_iter().rev();
                     return lengths.fold(self.type_name_below(item, depth + 1), |name, length| {
                         format!("[{name}; {}]{stars}", length.unwrap_or_default())
                     });
                 }
                 Some(dw::DW_TAG_array_type) => {
-                    let lengths = self.lengths(ty).into_iter();
+                    let lengths = self.lengths(ty).unwrap_or_default().into_iter();
                     let lengths: String = lengths
                         .map(|length| length.map_or("[]".to_owned(), |length| format!("[{length}]")))
                         .collect();
@@ -249,17 +233,11 @@ impl Symbols {
         format!("void {stars}").trim_end().to_owned()
     }
 
-    /// Type names and scopes of Rust follow other rules than those of C.
-    pub(crate) fn is_rust(&self, entry: Entry) -> bool {
-        let root = self.units[entry.unit].entries().next_dfs().ok().flatten().cloned();
-        let language = root.and_then(|die| die.attr_value(dw::DW_AT_language));
-        language == Some(AttributeValue::Language(dw::DW_LANG_Rust))
-    }
-
-    /// The fields of a structure or union.
-    pub(crate) fn fields(&self, ty: Entry) -> Vec<Field> {
-        let members = self.children(ty).into_iter().filter(|(_, tag)| *tag == dw::DW_TAG_member);
-        members.filter_map(|(member, _)| self.field(member)).collect()
+    /// The fields of a structure or union. Nothing if they cannot be read.
+    pub(crate) fn fields(&self, ty: Entry) -> Option<Vec<Field>> {
+        let children = self.children(ty)?;
+        let members = children.iter().filter(|(_, tag)| *tag == dw::DW_TAG_member);
+        Some(members.filter_map(|(member, _)| self.field(*member)).collect())
     }
 
     fn field(&self, member: Entry) -> Option<Field> {
@@ -314,7 +292,7 @@ impl Symbols {
             dw::DW_TAG_enumeration_type => {
                 let size = self.size(ty).filter(|size| *size <= 16).ok_or(Missing::Unsupported)?;
                 let bytes = storage.read(machine, offset, size as usize)?;
-                Ok(self.enumerator(ty, &bytes))
+                self.enumerator(ty, &bytes)
             }
             dw::DW_TAG_pointer_type | dw::DW_TAG_reference_type | dw::DW_TAG_rvalue_reference_type => {
                 let bytes = storage.read(machine, offset, 4)?;
@@ -334,7 +312,7 @@ impl Symbols {
             }
             dw::DW_TAG_array_type => {
                 let item = self.type_of(ty).ok_or(Missing::Unsupported)?;
-                let lengths: Option<Vec<u64>> = self.lengths(ty).into_iter().collect();
+                let lengths = self.lengths(ty).and_then(|all| all.into_iter().collect::<Option<Vec<u64>>>());
                 let lengths = lengths.ok_or(Missing::Unsupported)?;
                 self.array(item, &lengths, storage, offset, machine, budget, depth)
             }
@@ -384,37 +362,37 @@ impl Symbols {
     }
 
     /// Whether the numbers of a type have a sign. An enumeration names the type
-    /// behind it, or shows it with a negative number.
-    fn is_signed(&self, ty: Entry) -> bool {
+    /// behind it, or shows it with a negative number. Nothing if it is not known.
+    fn is_signed(&self, ty: Entry) -> Option<bool> {
         let ty = self.plain(ty);
         let number = match self.type_of(ty) {
             Some(number) if self.tag(ty) == Some(dw::DW_TAG_enumeration_type) => self.plain(number),
             _ => ty,
         };
-        match self.die(number).and_then(|die| die.attr_value(dw::DW_AT_encoding)) {
+        Some(match self.die(number).and_then(|die| die.attr_value(dw::DW_AT_encoding)) {
             Some(AttributeValue::Encoding(encoding)) => {
                 matches!(encoding, dw::DW_ATE_signed | dw::DW_ATE_signed_char)
             }
-            _ => self.children(ty).into_iter().any(|(child, _)| {
-                let value = self.die(child).and_then(|die| die.attr_value(dw::DW_AT_const_value));
+            _ => self.children(ty)?.iter().any(|(child, _)| {
+                let value = self.die(*child).and_then(|die| die.attr_value(dw::DW_AT_const_value));
                 value.and_then(|value| constant(&value, false)).is_some_and(|number| number < 0)
             }),
-        }
+        })
     }
 
-    fn enumerator(&self, ty: Entry, bytes: &[u8]) -> Value {
-        let has_sign = self.is_signed(ty);
+    fn enumerator(&self, ty: Entry, bytes: &[u8]) -> Result<Value, Missing> {
+        let has_sign = self.is_signed(ty).ok_or(Missing::Unsupported)?;
         let found = if has_sign { signed(bytes) } else { unsigned(bytes) as i128 };
-        for (child, tag) in self.children(ty) {
-            if tag != dw::DW_TAG_enumerator {
+        for (child, tag) in self.children(ty).ok_or(Missing::Unsupported)?.iter() {
+            if *tag != dw::DW_TAG_enumerator {
                 continue;
             }
-            let value = self.die(child).and_then(|die| die.attr_value(dw::DW_AT_const_value));
+            let value = self.die(*child).and_then(|die| die.attr_value(dw::DW_AT_const_value));
             if value.and_then(|value| constant(&value, has_sign)) == Some(found) {
-                return Value::Named(self.name(child), found);
+                return Ok(Value::Named(self.name(*child), found));
             }
         }
-        Value::Named(None, found)
+        Ok(Value::Named(None, found))
     }
 
     #[allow(clippy::too_many_arguments, reason = "all are parts of one position in a value")]
@@ -478,7 +456,7 @@ impl Symbols {
             return Ok(Value::Variant(name, Box::new(value)));
         }
         let mut fields = Vec::new();
-        for field in self.fields(ty) {
+        for field in self.fields(ty).ok_or(Missing::Unsupported)? {
             if budget.values == 0 {
                 fields.push(("…".to_owned(), Value::Cut));
                 break;
@@ -512,10 +490,14 @@ impl Symbols {
         let ty = self.plain(ty);
         let size = self.size(ty).filter(|size| (1..=16).contains(size)).ok_or(Missing::Unsupported)?;
         let negative = value >> (count - 1) == 1;
-        let wide = if negative && self.is_signed(ty) { value | (u128::MAX << count) } else { value };
+        let wide = if negative && self.is_signed(ty).ok_or(Missing::Unsupported)? {
+            value | (u128::MAX << count)
+        } else {
+            value
+        };
         let bytes = &wide.to_le_bytes()[..size as usize];
         if self.tag(ty) == Some(dw::DW_TAG_enumeration_type) {
-            return Ok(self.enumerator(ty, bytes));
+            return self.enumerator(ty, bytes);
         }
         self.base(ty, bytes)
     }
@@ -529,7 +511,7 @@ impl Symbols {
         offset: u64,
         machine: &dyn Machine,
     ) -> Result<Option<(String, Entry, u64)>, Missing> {
-        let parts = self.children(ty);
+        let parts = self.children(ty).ok_or(Missing::Unsupported)?;
         let Some((part, _)) = parts.iter().find(|(_, tag)| *tag == dw::DW_TAG_variant_part) else {
             return Ok(None);
         };
@@ -543,16 +525,17 @@ impl Symbols {
                 let size = self.size(field.ty).filter(|size| *size <= 16).ok_or(Missing::Unsupported)?;
                 let start = field.offset.and_then(|start| start.checked_add(offset));
                 let bytes = storage.read(machine, start.ok_or(Missing::Unsupported)?, size as usize)?;
-                let has_sign = self.is_signed(field.ty);
+                let has_sign = self.is_signed(field.ty).ok_or(Missing::Unsupported)?;
                 Some((if has_sign { signed(&bytes) } else { unsigned(&bytes) as i128 }, has_sign))
             }
         };
         let mut other = None;
-        for (variant, tag) in self.children(*part) {
-            if tag != dw::DW_TAG_variant {
+        let variants = self.children(*part).ok_or(Missing::Unsupported)?;
+        for (variant, tag) in variants.iter() {
+            if *tag != dw::DW_TAG_variant {
                 continue;
             }
-            let value = self.die(variant).and_then(|die| die.attr_value(dw::DW_AT_discr_value));
+            let value = self.die(*variant).and_then(|die| die.attr_value(dw::DW_AT_discr_value));
             match (active, value) {
                 (Some((active, has_sign)), Some(value)) if constant(&value, has_sign) == Some(active) => {
                     other = Some(variant);
@@ -564,7 +547,8 @@ impl Symbols {
             }
         }
         let variant = other.ok_or(Missing::Unsupported)?;
-        let field = self.fields(variant).into_iter().next().ok_or(Missing::Unsupported)?;
+        let field = self.fields(*variant).and_then(|fields| fields.into_iter().next());
+        let field = field.ok_or(Missing::Unsupported)?;
         let start = field.offset.and_then(|start| start.checked_add(offset)).ok_or(Missing::Unsupported)?;
         Ok(Some((field.name, field.ty, start)))
     }
@@ -605,7 +589,7 @@ impl Symbols {
         offset: u64,
         machine: &dyn Machine,
     ) -> Option<Result<(Entry, u64, u64), Missing>> {
-        let fields = self.fields(ty);
+        let Some(fields) = self.fields(ty) else { return Some(Err(Missing::Unsupported)) };
         let at = |name: &str| fields.iter().find(|field| field.name == name);
         let number = |field: &Field, base: u64| -> Result<u64, Missing> {
             let start = field.offset.and_then(|start| start.checked_add(base)).ok_or(Missing::Unsupported)?;
@@ -631,8 +615,9 @@ impl Symbols {
         if name.starts_with("Vec<")
             && let (Some(buffer), Some(length)) = (at("buf"), at("len"))
         {
-            let parameters = self.children(ty).into_iter();
-            let mut parameters = parameters.filter(|(_, tag)| *tag == dw::DW_TAG_template_type_parameter);
+            let children = self.children(ty)?;
+            let mut parameters =
+                children.iter().filter(|(_, tag)| *tag == dw::DW_TAG_template_type_parameter);
             let item = self.type_of(parameters.next()?.0)?;
             // The pointer is inside of several structures, whose names change
             // with the versions of the standard library.
@@ -642,7 +627,7 @@ impl Symbols {
                     let read = |start| Ok(unsigned(&storage.read(machine, start, 4)?) as u64);
                     return Some(read(start).and_then(|data| Ok((item, data, number(length, offset)?))));
                 }
-                let fields = self.fields(inner);
+                let fields = self.fields(inner)?;
                 let named = |name: &str| fields.iter().find(|field| field.name == name);
                 let next = named("ptr").or_else(|| named("inner")).or_else(|| named("pointer"));
                 let next = next.or_else(|| fields.first().filter(|_| fields.len() == 1))?;

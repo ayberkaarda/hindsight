@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use hs_symbols::{Machine, SymbolError, Symbols, Written};
 
-struct Nothing;
+/// A machine with this memory and nothing else.
+struct Bytes(&'static [u8]);
 
-impl Machine for Nothing {
+impl Machine for Bytes {
     fn local(&self, _index: u32) -> Option<u64> {
         None
     }
@@ -18,8 +19,8 @@ impl Machine for Nothing {
         None
     }
 
-    fn memory(&self, _address: u32, _length: u32) -> Option<&[u8]> {
-        None
+    fn memory(&self, address: u32, length: u32) -> Option<&[u8]> {
+        self.0.get(address as usize..)?.get(..length as usize)
     }
 
     fn written(&self, _local: u32, _range: Range<u32>) -> Written {
@@ -70,12 +71,38 @@ fn with_length(content: &[u8]) -> Vec<u8> {
 /// The start of a unit of DWARF 4 with addresses of four bytes.
 const UNIT: [u8; 8] = [4, 0, 0, 0, 0, 0, 4, 1];
 
+/// A function from the second instruction on. Its entry has the number 2 and
+/// needs [`FUNCTION`].
+fn function() -> Vec<u8> {
+    [&[2, 2, 0, 0, 0][..], &41_u32.to_le_bytes()].concat()
+}
+
+/// The unit and the function
+const FUNCTION: &[u8] = b"\x01\x11\x01\0\0\x02\x2e\x01\x11\x01\x12\x06\0\0";
+/// 3 is a variable, 4 a number, 5 a structure, 6 a field with entries below it
+/// and 7 an entry without anything.
+const TYPES: &[u8] = b"\x03\x34\0\x03\x08\x02\x18\x49\x13\0\0\x04\x24\0\x0b\x0b\x3e\x0b\0\0\
+\x05\x13\x01\x0b\x0b\0\0\x06\x0d\x01\x49\x13\0\0\x07\x34\0\0\0";
+
+/// The place of the next entry. It is counted from the length of the unit.
+fn place(unit: &[u8]) -> [u8; 4] {
+    (unit.len() as u32 + 4).to_le_bytes()
+}
+
+/// The values of the variables of the function
+fn values(module: &[u8], memory: &'static [u8]) -> Vec<String> {
+    let symbols = Symbols::new(module).unwrap().unwrap();
+    let frame = symbols.frames(21).remove(0);
+    let all = symbols.variables(21, &frame, &Bytes(memory));
+    all.iter().map(|variable| format!("{} = {}", variable.name, variable.value)).collect()
+}
+
 /// Reads a module and asks for everything at one address.
 fn read(module: &[u8]) {
     let start = Instant::now();
     if let Ok(Some(symbols)) = Symbols::new(module) {
         for frame in symbols.frames(21) {
-            let _ = symbols.variables(21, &frame, &Nothing);
+            let _ = symbols.variables(21, &frame, &Bytes(&[]));
             let _ = symbols.function_lines(21, &frame);
         }
     }
@@ -102,8 +129,7 @@ fn many_units_share_a_table_of_folders() {
 #[test]
 fn many_calls_share_a_list_of_ranges() {
     let calls = 30_000;
-    let function = [&[2, 2, 0, 0, 0][..], &41_u32.to_le_bytes()].concat();
-    let unit = [&UNIT[..], &function, &[3, 0, 0, 0, 0].repeat(calls), &[0, 0]].concat();
+    let unit = [&UNIT[..], &function(), &[3, 0, 0, 0, 0].repeat(calls), &[0, 0]].concat();
     let ranges = (0..200_000_u32).flat_map(|index| [20 + index % 7, 21 + index % 7]).chain([0, 0]);
     let abbreviations = b"\x01\x11\x01\0\0\x02\x2e\x01\x11\x01\x12\x06\0\0\x03\x1d\0\x55\x17\0\0\0";
     read(&module(&[
@@ -111,4 +137,52 @@ fn many_calls_share_a_list_of_ranges() {
         (".debug_abbrev", abbreviations.to_vec()),
         (".debug_ranges", ranges.flat_map(u32::to_le_bytes).collect()),
     ]));
+}
+
+#[test]
+fn many_variables_share_a_type_with_many_entries() {
+    let mut unit = UNIT.to_vec();
+    let ty = place(&unit);
+    unit.extend([&[5, 4, 6][..], &ty, &vec![7; 1_000_000], &[0, 0]].concat());
+    unit.extend(function());
+    unit.extend([&b"\x03x\0\x05\x03\0\0\0\0"[..], &ty].concat().repeat(1_000));
+    unit.extend([0, 0]);
+    read(&module(&[
+        (".debug_info", with_length(&unit)),
+        (".debug_abbrev", [FUNCTION, TYPES, &[0]].concat()),
+    ]));
+}
+
+#[test]
+fn many_entries_share_a_long_list_of_attributes() {
+    let unit = [&UNIT[..], &[2; 300_000], &[0]].concat();
+    // Each says that the entry is no declaration, which takes no space there.
+    let long = [&[2, 0x34, 0][..], &[0x3c, 0x19].repeat(30_000), &[0, 0, 0]].concat();
+    let module = module(&[
+        (".debug_info", with_length(&unit)),
+        (".debug_abbrev", [&b"\x01\x11\x01\0\0"[..], &long].concat()),
+    ]);
+    read(&module);
+    assert!(matches!(Symbols::new(&module), Err(SymbolError::TooLarge)));
+}
+
+/// The name of the last of 1,500 numbers
+#[test]
+fn an_enumeration_with_many_names() {
+    let mut unit = UNIT.to_vec();
+    let ty = place(&unit);
+    unit.extend([5, 2]);
+    for number in 0..1_500_u16 {
+        unit.push(6);
+        unit.extend(format!("N{number}\0").bytes());
+        unit.extend(number.to_le_bytes());
+    }
+    unit.push(0);
+    unit.extend(function());
+    unit.extend([&b"\x03x\0\x05\x03\0\0\0\0"[..], &ty, &[0, 0]].concat());
+    let kinds =
+        b"\x03\x34\0\x03\x08\x02\x18\x49\x13\0\0\x05\x04\x01\x0b\x0b\0\0\x06\x28\0\x03\x08\x1c\x05\0\0\0";
+    let module =
+        module(&[(".debug_info", with_length(&unit)), (".debug_abbrev", [FUNCTION, kinds].concat())]);
+    assert_eq!(values(&module, &[0xdb, 5]), ["x = N1499"]);
 }

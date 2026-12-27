@@ -108,6 +108,9 @@ const LONGEST_NAME: usize = 4_000;
 /// it such a function has no debug information.
 pub(crate) const MOST_RANGES: usize = 2_000_000;
 const MOST_RANGES_OF_ONE: usize = 100_000;
+/// Most attributes of one kind of entry. Compilers use about twenty. An entry
+/// of a single byte could have millions otherwise.
+const MOST_ATTRIBUTES: usize = 200;
 
 impl Symbols {
     /// Reads the debug information of a module, or returns nothing if it has
@@ -367,6 +370,13 @@ impl Symbols {
         }
     }
 
+    /// Type names and scopes of Rust follow other rules than those of C.
+    pub(crate) fn is_rust(&self, entry: Entry) -> bool {
+        let root = self.units[entry.unit].entries().next_dfs().ok().flatten().cloned();
+        let language = root.and_then(|die| die.attr_value(dw::DW_AT_language));
+        language == Some(AttributeValue::Language(dw::DW_LANG_Rust))
+    }
+
     pub(crate) fn string(&self, unit: usize, value: AttributeValue<Reader>) -> Option<String> {
         text(&self.dwarf, self.units.get(unit)?, value)
     }
@@ -554,7 +564,12 @@ fn table_length(section: &gimli::DebugAbbrev<Reader>, offset: usize) -> Result<u
     while input.read_uleb128()? != 0 {
         input.read_uleb128()?;
         input.read_u8()?;
+        let mut count = 0;
         loop {
+            count += 1;
+            if count > MOST_ATTRIBUTES {
+                return Err(SymbolError::TooLarge);
+            }
             let (name, form) = (input.read_uleb128()?, input.read_uleb128()?);
             if form == u64::from(dw::DW_FORM_implicit_const.0) {
                 input.read_sleb128()?;
