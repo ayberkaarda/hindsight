@@ -77,7 +77,7 @@ impl System {
             ..Config::new("test")
         };
         let mut store = Store::new(Limits::default());
-        let memory = store.add_memory(MemoryType { initial: 400, maximum: None }).unwrap();
+        let memory = store.add_memory(MemoryType { initial: 1100, maximum: None }).unwrap();
         let Extern::Memory(memory) = memory else { panic!("no memory") };
         Self { wasi: Wasi::new(&module, config).unwrap(), store, memory }
     }
@@ -322,7 +322,10 @@ fn unusual_requests() {
         assert_eq!(modified.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(), 1);
     }
 
-    assert_eq!(system.call("random_get", &[BUFFER, 17 << 20]), Err(INVAL));
+    assert_eq!(system.call("random_get", &[BUFFER, 64 << 20]), Err(INVAL));
+    // The program cannot get less than it asked for.
+    system.call("random_get", &[BUFFER, 40 << 20]).unwrap();
+    assert_ne!(system.bytes(BUFFER + (40 << 20) - 32, 32), [0; 32]);
     assert_eq!(system.call("random_get", &[u64::from(u32::MAX), 8]), Err(FAULT));
     system.call("random_get", &[BUFFER, 32]).unwrap();
     assert_ne!(system.bytes(BUFFER, 32), [0; 32]);

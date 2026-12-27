@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{Seek, SeekFrom};
 use std::time::{Duration, SystemTime};
 
-use hs_record::{Guest, Reply};
+use hs_record::{Guest, LARGEST_WRITE, Reply};
 use hs_vm::{FuncType, ValType};
 
 use crate::Wasi;
@@ -304,7 +304,9 @@ impl Wasi {
             Function::PollOneoff => self.poll(guest, arg(0), arg(1), arg(2), arg(3))?,
             Function::RandomGet => {
                 let length = guest.read(arg(0), arg(1))?.len();
-                if length > LARGEST_TRANSFER {
+                // The result cannot be shorter, so only a call that no
+                // recording can hold is refused.
+                if length > LARGEST_WRITE {
                     return Err(Errno::INVAL);
                 }
                 let mut bytes = vec![0; length];

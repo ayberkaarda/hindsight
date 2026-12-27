@@ -22,7 +22,7 @@ pub use hs_vm::ENGINE_VERSION;
 pub use model::{Event, Meta, Outcome, PageRuns, SavedState, Segment, Writes};
 pub use open::{Damage, OpenError, Recording, Snapshot};
 pub use program::{Program, StartError, Stop};
-pub use record::{Options, RecordError, Spacing, Summary, record};
+pub use record::{LARGEST_WRITE, Options, RecordError, Spacing, Summary, record};
 pub use replay::{Mismatch, Replay, ReplayError, ReplayedCall, Verified, verify};
 
 /// Size of the pages in which changes are stored.

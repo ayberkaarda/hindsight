@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hs_record::{
-    Guest, Host, Meta, Mismatch, OpenError, Options, Outcome, RecordError, Recording, Replay, ReplayError,
-    Reply, Spacing, Summary, record, verify,
+    Guest, Host, LARGEST_WRITE, Meta, Mismatch, OpenError, Options, Outcome, RecordError, Recording, Replay,
+    ReplayError, Reply, Spacing, Summary, record, verify,
 };
 use hs_vm::{Limits, Probe, Step, Trap};
 
@@ -475,6 +475,26 @@ fn small_files_cannot_use_much_memory() {
         fs::write(&recorded.path, with_chunk(&bytes, &borders, chunk, &zeros)).unwrap();
         assert!(verify(&Recording::open(&recorded.path).unwrap()).is_err());
     }
+}
+
+#[test]
+fn the_largest_write_can_be_recorded() {
+    struct Large;
+    impl Host for Large {
+        fn call(&mut self, _: u32, _: &[u64], guest: &mut Guest<'_>) -> Reply {
+            guest.write(0, &vec![7; LARGEST_WRITE]).unwrap();
+            Reply::Results(Vec::new())
+        }
+    }
+    let text =
+        r#"(module (import "host" "fill" (func $fill)) (memory 1024) (func (export "_start") (call $fill)))"#;
+    let folder = TempFolder(std::env::temp_dir().join(format!("hindsight-{}-write", std::process::id())));
+    fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("test.hsr");
+    let out = fs::File::create(&path).unwrap();
+    let meta = Meta { limits: Limits { memory_pages: 1024, ..meta().limits }, ..meta() };
+    record(&wat::parse_str(text).unwrap(), &meta, &mut Large, out, Options::default()).unwrap();
+    verify(&Recording::open(&path).unwrap()).unwrap();
 }
 
 /// A byte can become a much larger item of a list.

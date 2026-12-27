@@ -93,6 +93,9 @@ pub enum RecordError {
 const MOST_EVENT_BYTES: usize = 16 << 20;
 /// Largest encoded event. Host functions limit what one call transfers.
 const LARGEST_EVENT: usize = 64 << 20;
+/// Most bytes that a host function can write with one call of
+/// [`Guest::write`], if it writes nothing else.
+pub const LARGEST_WRITE: usize = LARGEST_EVENT - 1024;
 /// Most bytes of all events in a segment.
 pub(crate) const LARGEST_EVENTS: u64 = (MOST_EVENT_BYTES + LARGEST_EVENT) as u64;
 /// How often written pages are counted and the stop flag is read.
