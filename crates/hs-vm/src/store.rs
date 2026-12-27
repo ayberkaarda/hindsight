@@ -219,13 +219,13 @@ impl Store {
     }
 
     fn new_memory(&mut self, ty: MemoryType) -> Result<u32, LinkError> {
+        if ty.initial > MOST_PAGES {
+            return Err(LinkError::Limit("memory"));
+        }
         self.free_pages = self.free_pages.checked_sub(ty.initial).ok_or(LinkError::Limit("memory"))?;
         self.memories.push(Memory::new(ty));
         Ok(self.memories.len() as u32 - 1)
     }
-        if ty.initial > MOST_PAGES {
-            return Err(LinkError::Limit("memory"));
-        }
 
     /// Adds a function that the caller of the machine executes.
     pub fn add_host_func(&mut self, ty: &FuncType, id: u32) -> Extern {
@@ -353,6 +353,9 @@ impl Store {
                     .get_mut(start..start + items.len())
                     .ok_or(Trap::TableOutOfBounds)?
                     .copy_from_slice(items);
+                // Only now: a function in a shared table can still use the
+                // segment if it did not fit.
+                instance.dropped_elements[index] = true;
             } else if segment.mode == SegmentMode::Declared {
                 self.instances[number].dropped_elements[index] = true;
             }
@@ -363,6 +366,7 @@ impl Store {
                 let instance = &mut self.instances[number];
                 let memory = instance.memory.ok_or(Trap::MemoryOutOfBounds)?;
                 self.memories[memory as usize].write(start, &segment.bytes)?;
+                instance.dropped_data[index] = true;
             }
         }
         Ok(())
@@ -377,9 +381,6 @@ impl Store {
     }
 
     fn fits(&self, instance: &Instance, wanted: ExternType, given: Extern) -> bool {
-                // Only now: a function in a shared table can still use the
-                // segment if it did not fit.
-                instance.dropped_elements[index] = true;
         match (wanted, given) {
             (ExternType::Func(ty), Extern::Func(address)) => {
                 self.funcs.get(address as usize).is_some_and(|func| func.ty == instance.types[ty as usize])
@@ -391,7 +392,6 @@ impl Store {
                 })
             }
             (ExternType::Memory(ty), Extern::Memory(address)) => {
-                instance.dropped_data[index] = true;
                 self.memories.get(address as usize).is_some_and(|memory| {
                     let given = memory.ty();
                     within(given.initial, given.maximum, ty.initial, ty.maximum)

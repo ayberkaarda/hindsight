@@ -218,11 +218,6 @@ impl Machine {
         if pages > u64::from(limits.memory_pages) || entries > u64::from(limits.table_entries) {
             return Err("size of memories or tables");
         }
-        let dropped = |saved: &[Vec<bool>], own: &dyn Fn(usize) -> usize| {
-            saved.len() == store.instances.len()
-                && saved.iter().enumerate().all(|(index, saved)| saved.len() == own(index))
-        };
-        if !dropped(&state.dropped_elements, &|index| store.instances[index].dropped_elements.len())
         let mut memories = store.memories.iter().zip(&state.memory_pages);
         let mut tables = store.tables.iter().zip(&state.tables);
         if memories.any(|(memory, pages)| *pages > memory.most_pages())
@@ -231,6 +226,11 @@ impl Machine {
         {
             return Err("size of memories or tables");
         }
+        let dropped = |saved: &[Vec<bool>], own: &dyn Fn(usize) -> usize| {
+            saved.len() == store.instances.len()
+                && saved.iter().enumerate().all(|(index, saved)| saved.len() == own(index))
+        };
+        if !dropped(&state.dropped_elements, &|index| store.instances[index].dropped_elements.len())
             || !dropped(&state.dropped_data, &|index| store.instances[index].dropped_data.len())
         {
             return Err("number of segments");
