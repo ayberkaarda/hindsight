@@ -64,8 +64,8 @@ function partLabel(parent: string, pointer: boolean, part: PartView): string {
   return /^\d+$/.test(part.name) ? `${parent}[${part.name}]` : `${parent}${pointer ? "->" : "."}${readable(part.name)}`;
 }
 
-/** All lines of a list. `folds` holds what the user opened or closed. */
-export function rowsOf(variables: readonly VariableView[], folds: Readonly<Record<string, boolean>> = {}): Row[] {
+/** All lines of a list. `folds` holds what the user opened or closed, or opens `"all"`. */
+export function rowsOf(variables: readonly VariableView[], folds: Readonly<Record<string, boolean>> | "all" = {}): Row[] {
   const rows: Row[] = [];
   const add = (
     row: Pick<Row, "label" | "ty" | "doubt" | "hidden" | "subject" | "place" | "depth">,
@@ -74,7 +74,7 @@ export function rowsOf(variables: readonly VariableView[], folds: Readonly<Recor
   ) => {
     const { parts, form, missing } = value;
     const few = row.depth === 0 && parts.length <= openParts;
-    const fold = parts.length === 0 ? "none" : (folds[row.label] ?? few) ? "open" : "closed";
+    const fold = parts.length === 0 ? "none" : (folds === "all" || (folds[row.label] ?? few)) ? "open" : "closed";
     rows.push({ ...row, ...describe(readable(value.text)), form, ...given, missing, fold });
     if (fold !== "open") return;
     const pointer = form === "pointer";
@@ -100,9 +100,9 @@ export const uncertain = ({ doubt }: Pick<Row, "doubt">): boolean => doubt === "
 
 /** A line of the list by its label, also if it is folded away. */
 export function findRow(variables: readonly VariableView[], label: string): Row | null {
-  const parents = label.matchAll(/->|\.|\[/g);
-  const folds = Object.fromEntries([...parents].map(({ index }) => [label.slice(0, index), true]));
-  return rowsOf(variables, folds).find((row) => row.label === label && !row.hidden) ?? null;
+  // The label of a part contains the name of the variable, wherever its stars and dots are.
+  const possible = variables.filter(({ name, hidden }) => !hidden && label.includes(readable(name)));
+  return rowsOf(possible, "all").find((row) => row.label === label) ?? null;
 }
 
 /** The line to begin with: the pointer that a trap used, or else the first one with a value. */

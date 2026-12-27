@@ -64,6 +64,23 @@ describe("the list of variables", () => {
     expect(findRow(list, "a.x")?.head).toBe("9");
   });
 
+  it("finds the target of any pointer, however deep it is", () => {
+    const path = (path: string) => ({ kind: "variable", frame: 0, path }) as const;
+    const pointer = (to: string, parts: ValueView["parts"]) => value(`0x100 -> ${to}`, parts, "pointer");
+    const target = (label: string, text: string) => [{ name: "*", subject: path(label), value: value(text) }];
+    const inner = [{ name: "p", subject: path("s.in.p"), value: pointer("7", target("*s.in.p", "7")) }];
+    const items = [{ name: "0", subject: path("n->arr[0]"), value: pointer("8", target("*n->arr[0]", "8")) }];
+    const list = [
+      variable("s", value("{in: ...}", [{ name: "in", subject: path("s.in"), value: value("{p: 0x100}", inner, "other") }], "other")),
+      variable("n", pointer("{arr: ...}", [{ name: "arr", subject: path("n->arr"), value: value("[0x100]", items, "other") }])),
+      variable("pp", pointer("0x200", [{ name: "*", subject: path("*pp"), value: pointer("9", target("**pp", "9")) }])),
+    ];
+    for (const [label, head] of [["*s.in.p", "7"], ["*n->arr[0]", "8"], ["**pp", "9"], ["n->arr[0]", "0x00000100"]] as const) {
+      expect(findRow(list, label)?.head, label).toBe(head);
+    }
+    expect(findRow(list, "*s.in.q")).toBeNull();
+  });
+
   it("reads the letters in an address outside of the memory", () => {
     const [row] = rowsOf([variable("n", value("0x63746f62 -> <outside of the memory>"))]);
     expect(row).toMatchObject({ head: "0x63746f62", outside: true, text: "botc", target: null });
