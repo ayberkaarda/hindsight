@@ -257,71 +257,16 @@ fn too_many_tables_are_refused() {
     assert_eq!(feature, "more than 100 tables");
 }
 
-/// A segment is dropped after it was written. If that fails, a function that
-/// is already in a shared table can still use it.
-#[test]
-fn a_segment_that_does_not_fit_stays_usable() {
-    let data = "(module (import \"host\" \"table\" (table 2 funcref)) (memory 1)
-        (elem (i32.const 0) $f)
-        (data (i32.const 65535) \"abc\")
-        (func $f (result i32) (memory.init 0 (i32.const 0) (i32.const 0) (i32.const 3))
-            (i32.load8_u (i32.const 2))))";
-    let elements = "(module (import \"host\" \"table\" (table 2 funcref))
-        (elem (i32.const 0) $f)
-        (elem (i32.const 1) $f $f)
-        (func $f (result i32) (table.init 1 (i32.const 0) (i32.const 0) (i32.const 2)) (i32.const 99)))";
-    for (text, trap) in [(data, Trap::MemoryOutOfBounds), (elements, Trap::TableOutOfBounds)] {
-        let mut store = Store::new(Limits::default());
-        let ty = TableType { element: ValType::FuncRef, initial: 2, maximum: None };
-        let table = store.add_table(ty).unwrap();
-        assert_eq!(store.instantiate(&module(text), &[table]), Err(LinkError::Trap(trap)));
-        let user = "(module (import \"host\" \"table\" (table 2 funcref))
-            (func (export \"f\") (result i32) (call_indirect (result i32) (i32.const 0))))";
-        let user = store.instantiate(&module(user), &[table]).unwrap();
-        let Some(Extern::Func(func)) = store.export(user, "f") else { panic!("no function") };
-        let mut machine = Machine::new(store);
-        machine.call(func, &[]).unwrap();
-        assert_eq!(machine.run(u64::MAX), Exit::Finished, "{text}");
-        assert_eq!(machine.results(1), [99]);
-    }
-}
-
-/// Four gigabytes are the end, also if the limit of the store is higher.
-#[test]
-fn a_memory_never_has_more_than_65536_pages() {
-    let text = "(module (memory 1) (func (export \"f\") (param i32) (result i32)
-        (memory.grow (local.get 0))))";
-    let limits = Limits { memory_pages: 100_000, ..Limits::default() };
-    let mut machine = started(text, "f", &[65_536], limits);
-    assert_eq!(machine.run(u64::MAX), Exit::Finished);
-    assert_eq!(machine.results(1), [u64::from(u32::MAX)]);
-    let memory = machine.store.memory(0).unwrap();
-    assert_eq!(memory.pages(), 1);
-    let mut store = Store::new(limits);
-    let ty = MemoryType { initial: 65_537, maximum: None };
-    assert_eq!(store.add_memory(ty), Err(LinkError::Limit("memory")));
-}
-
-#[test]
-fn the_size_of_a_file_does_not_hide_the_missing_feature() {
-    // A load with the number of a memory
-    let mut bytes = with_code(&[0x41, 0, 0x28, 0x42, 0, 0, 0x1a, 0x0b]);
-    // memory.size with a long zero
-    let mut other = with_code(&[0x3f, 0x80, 0, 0x1a, 0x0b]);
-    for bytes in [&mut bytes, &mut other] {
-        for _ in 0..2 {
-            let Err(ModuleError::Unsupported { feature, .. }) = Module::new(bytes) else {
-                panic!("accepted");
-            };
-            assert_eq!(feature, "multi memory", "{} bytes", bytes.len());
-            // A custom section of 300,000 bytes with an empty name
-            bytes.extend([0, 0xe0, 0xa7, 0x12]);
-            bytes.extend(vec![0; 300_000]);
-        }
-    }
-    let two = "(module (memory 1) (memory 1) (func (return_call 0)))";
-    let error = Module::new(&wat::parse_str(two).unwrap()).unwrap_err();
-    assert!(matches!(error, ModuleError::Unsupported { .. }), "{error}");
+/// Writes the body of a function without parameters and results.
+fn with_code(code: &[u8]) -> Vec<u8> {
+    let mut bytes = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x05\x03\x01\0\x01".to_vec();
+    // One data segment, which `memory.init` needs, with its number before the code.
+    bytes.extend([12, 1, 1]);
+    let size = code.len() as u8 + 1;
+    bytes.extend([10, size + 2, 1, size, 0]);
+    bytes.extend(code);
+    bytes.extend([11, 3, 1, 1, 0]);
+    bytes
 }
 
 /// WebAssembly 2.0 has a zero byte where the number of a memory comes later.
@@ -348,5 +293,72 @@ fn bulk_instructions_have_a_single_zero_for_the_memory() {
             panic!("{instruction:x?} is accepted");
         };
         assert_eq!(feature, "multi memory", "{instruction:x?}");
+    }
+}
+
+#[test]
+fn the_size_of_a_file_does_not_hide_the_missing_feature() {
+    // A load with the number of a memory
+    let mut bytes = with_code(&[0x41, 0, 0x28, 0x42, 0, 0, 0x1a, 0x0b]);
+    // memory.size with a long zero
+    let mut other = with_code(&[0x3f, 0x80, 0, 0x1a, 0x0b]);
+    for bytes in [&mut bytes, &mut other] {
+        for _ in 0..2 {
+            let Err(ModuleError::Unsupported { feature, .. }) = Module::new(bytes) else {
+                panic!("accepted");
+            };
+            assert_eq!(feature, "multi memory", "{} bytes", bytes.len());
+            // A custom section of 300,000 bytes with an empty name
+            bytes.extend([0, 0xe0, 0xa7, 0x12]);
+            bytes.extend(vec![0; 300_000]);
+        }
+    }
+    let two = "(module (memory 1) (memory 1) (func (return_call 0)))";
+    let error = Module::new(&wat::parse_str(two).unwrap()).unwrap_err();
+    assert!(matches!(error, ModuleError::Unsupported { .. }), "{error}");
+}
+
+/// Four gigabytes are the end, also if the limit of the store is higher.
+#[test]
+fn a_memory_never_has_more_than_65536_pages() {
+    let text = "(module (memory 1) (func (export \"f\") (param i32) (result i32)
+        (memory.grow (local.get 0))))";
+    let limits = Limits { memory_pages: 100_000, ..Limits::default() };
+    let mut machine = started(text, "f", &[65_536], limits);
+    assert_eq!(machine.run(u64::MAX), Exit::Finished);
+    assert_eq!(machine.results(1), [u64::from(u32::MAX)]);
+    let memory = machine.store.memory(0).unwrap();
+    assert_eq!(memory.pages(), 1);
+    let mut store = Store::new(limits);
+    let ty = MemoryType { initial: 65_537, maximum: None };
+    assert_eq!(store.add_memory(ty), Err(LinkError::Limit("memory")));
+}
+
+/// A segment is dropped after it was written. If that fails, a function that
+/// is already in a shared table can still use it.
+#[test]
+fn a_segment_that_does_not_fit_stays_usable() {
+    let data = "(module (import \"host\" \"table\" (table 2 funcref)) (memory 1)
+        (elem (i32.const 0) $f)
+        (data (i32.const 65535) \"abc\")
+        (func $f (result i32) (memory.init 0 (i32.const 0) (i32.const 0) (i32.const 3))
+            (i32.load8_u (i32.const 2))))";
+    let elements = "(module (import \"host\" \"table\" (table 2 funcref))
+        (elem (i32.const 0) $f)
+        (elem (i32.const 1) $f $f)
+        (func $f (result i32) (table.init 1 (i32.const 0) (i32.const 0) (i32.const 2)) (i32.const 99)))";
+    for (text, trap) in [(data, Trap::MemoryOutOfBounds), (elements, Trap::TableOutOfBounds)] {
+        let mut store = Store::new(Limits::default());
+        let ty = TableType { element: ValType::FuncRef, initial: 2, maximum: None };
+        let table = store.add_table(ty).unwrap();
+        assert_eq!(store.instantiate(&module(text), &[table]), Err(LinkError::Trap(trap)));
+        let user = "(module (import \"host\" \"table\" (table 2 funcref))
+            (func (export \"f\") (result i32) (call_indirect (result i32) (i32.const 0))))";
+        let user = store.instantiate(&module(user), &[table]).unwrap();
+        let Some(Extern::Func(func)) = store.export(user, "f") else { panic!("no function") };
+        let mut machine = Machine::new(store);
+        machine.call(func, &[]).unwrap();
+        assert_eq!(machine.run(u64::MAX), Exit::Finished, "{text}");
+        assert_eq!(machine.results(1), [99]);
     }
 }
