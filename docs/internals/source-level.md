@@ -18,6 +18,10 @@ The place of a variable is a small program for a stack machine. The result is an
 
 All of this has limits for the depth, the number of items and the length of a text, because a damaged program can contain a list that never ends.
 
+### Several statics with one name
+
+In Rust each function can have its own `static CALLS`, and each module, too. A name means the static that is declared in the function itself. If there is none and several others have the name, the debug information does not tell which one a `use` has chosen, so the command lists them and asks for the name with its module, like `order::COUNT`. An answer always contains the full name if there are several.
+
 ### When there is no value, or a doubtful one
 
 Without optimisation nearly every variable has a place on the stack in memory. With optimisation the information has gaps and mistakes. The debugger shows a value only with a reason, and says what is wrong otherwise:

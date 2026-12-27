@@ -3,7 +3,7 @@
 
 use gimli::{AttributeValue, constants as dw};
 
-use crate::index::{Entry, Symbols};
+use crate::index::{Entry, Global, Symbols};
 use crate::locate::{Machine, Missing, Storage};
 use crate::question::Question;
 use crate::scope::{Found, Frame, Variable};
@@ -18,6 +18,15 @@ pub enum PathError {
     /// No variable has this name here.
     #[error("there is no variable {0} here")]
     Unknown(String),
+    /// Several variables have this name, and it is not known which one is
+    /// meant here.
+    #[error("{name} can be {}", .paths.join(" or "))]
+    Several {
+        /// The name in the path
+        name: String,
+        /// The names with their modules
+        paths: Vec<String>,
+    },
     /// The type has no such field.
     #[error("{ty} has no field {name}")]
     Field {
@@ -108,11 +117,16 @@ impl Question<'_> {
                 found = one.ty.map(|ty| (ty, one.storage));
             }
         }
+        let mut shown = path.to_owned();
         if found.is_none()
-            && let Some(entry) = self.global(&name, frame)
-            && let Some((ty, die)) = self.type_of(entry).zip(self.die(entry))
+            && let Some(global) = self.global(&name, frame)?
+            && let Some((ty, die)) = self.type_of(global.entry).zip(self.die(global.entry))
         {
-            found = Some((ty, self.storage(entry, &die, None, None, machine).0));
+            found = Some((ty, self.storage(global.entry, &die, None, None, machine).0));
+            // The answer says which one of several it is.
+            if self.globals.iter().filter(|other| other.name() == global.name()).count() > 1 {
+                shown = path.replacen(&name, &global.path, 1);
+            }
         }
         let Some((ty, storage)) = found else { return Err(PathError::Unknown(name)) };
         let mut here = Here::new(ty, storage, 0);
@@ -136,7 +150,7 @@ impl Question<'_> {
         };
         let place = size.filter(|size| *size > 0).and_then(|size| here.storage.place(here.offset, size));
         Ok(Variable {
-            name: path.to_owned(),
+            name: shown,
             ty,
             parameter: parameter && steps.is_empty(),
             hidden: false,
@@ -150,19 +164,60 @@ impl Question<'_> {
         })
     }
 
-    /// The variable outside of functions that a name means in a function. One
-    /// of another source file must be visible there.
-    fn global(&self, name: &str, frame: Option<&Frame>) -> Option<Entry> {
-        let all: Vec<_> = self.globals.iter().filter(|(global, _)| global == name).collect();
+    /// The variable outside of functions that a name means in a function. The
+    /// name can begin with some of its modules.
+    fn global(&self, name: &str, frame: Option<&Frame>) -> Result<Option<&Global>, PathError> {
         let unit = frame.map(|frame| frame.entry.unit);
         let visible = |entry: Entry| {
             matches!(self.inherited(entry, dw::DW_AT_external), Some((_, AttributeValue::Flag(true))))
         };
-        let same = all.iter().find(|(_, entry)| Some(entry.unit) == unit);
-        let other = same.or_else(|| all.iter().find(|(_, entry)| visible(*entry)));
-        // The compiler spreads one source file of Rust over several units.
-        let only = || all.first().filter(|(_, entry)| all.len() == 1 && self.is_rust(*entry));
-        other.or_else(only).map(|(_, entry)| *entry)
+        let is_called =
+            |path: &str| path.strip_suffix(name).is_some_and(|rest| rest.is_empty() || rest.ends_with("::"));
+        let mut all: Vec<_> = self.globals.iter().filter(|global| is_called(&global.path)).collect();
+        // The compiler spreads one source file of Rust over several units, so
+        // there the unit says nothing.
+        let same = |global: &&Global| Some(global.entry.unit) == unit && !self.is_rust(global.entry);
+        if all.iter().any(same) {
+            all.retain(same);
+        }
+        // A variable of another source file of C must be visible.
+        all.retain(|global| same(global) || self.is_rust(global.entry) || visible(global.entry));
+        if all.len() > 1
+            && let Some(own) = frame.and_then(|frame| self.own_static(&all, name, frame))
+        {
+            return Ok(Some(own));
+        }
+        // Rust can give a name of another module to a variable, also inside of
+        // a single function. The debug information does not say so.
+        match all[..] {
+            [] => Ok(None),
+            [only] => Ok(Some(only)),
+            _ => {
+                let paths = all.iter().take(8).map(|global| global.path.clone()).collect();
+                Err(PathError::Several { name: name.to_owned(), paths })
+            }
+        }
+    }
+
+    /// The static with this name that is declared in the function itself. For
+    /// a closure it can also be one of the function around it.
+    fn own_static<'g>(&self, all: &[&'g Global], name: &str, frame: &Frame) -> Option<&'g Global> {
+        let mut scopes = self.modules(frame.entry)?;
+        loop {
+            let last = scopes.last_mut()?;
+            let is_closure = last.starts_with("{closure");
+            // Statics do not have the types of a generic function.
+            if !is_closure && let Some(end) = last.find('<') {
+                last.truncate(end);
+            }
+            let path = format!("{}::{name}", scopes.join("::"));
+            let mut own = all.iter().filter(|global| global.path == path);
+            match (own.next(), own.next()) {
+                (Some(own), None) => return Some(own),
+                (None, _) if is_closure => _ = scopes.pop(),
+                _ => return None,
+            }
+        }
     }
 
     fn step(&self, here: Here, step: &Step, machine: &dyn Machine) -> Result<Here, PathError> {

@@ -225,6 +225,42 @@ fn variants_that_cannot_exist() {
     }
 }
 
+/// The debug information does not say which static a name means if a function
+/// uses one of another module.
+#[test]
+fn statics_with_the_same_name() {
+    let names = ["CALLS", "COUNT", "a::COUNT", "b::COUNT", "statics::second::CALLS", "SINGLE", "UNKNOWN"];
+    let all = at_checkpoints("statics", |symbols, address, frame, scene| {
+        names.map(|name| match symbols.follow(&format!("{name}.v.value.0"), address, Some(frame), scene) {
+            Ok(found) => format!("{} = {}", found.name, found.value),
+            Err(reason) => reason.to_string(),
+        })
+    });
+    let calls = "CALLS can be statics::first::CALLS or statics::second::CALLS";
+    let count = "COUNT can be statics::a::COUNT or statics::b::COUNT";
+    let own = |function: &str, value: u32| format!("statics::{function}::CALLS.v.value.0 = {value}");
+    for ((function, found), (expected, calls, [second, a, b])) in all.iter().zip([
+        ("first", own("first", 11), [20, 30, 40]),
+        ("second", own("second", 21), [21, 30, 40]),
+        ("a::bump", calls.to_owned(), [21, 31, 40]),
+        ("b::bump", calls.to_owned(), [21, 31, 41]),
+        ("b::other", calls.to_owned(), [21, 33, 41]),
+    ]) {
+        assert_eq!(function, &format!("statics::{expected}"));
+        let expected = [
+            calls,
+            count.to_owned(),
+            own("a", a).replace("CALLS", "COUNT"),
+            own("b", b).replace("CALLS", "COUNT"),
+            own("second", second),
+            "SINGLE.v.value.0 = 2".to_owned(),
+            "there is no variable UNKNOWN here".to_owned(),
+        ];
+        assert_eq!(found, &expected, "{function}");
+    }
+    assert_eq!(all.len(), 5);
+}
+
 /// The addresses of a module are counted from the number of its functions, so
 /// the last function is the first one to get lost.
 #[test]
