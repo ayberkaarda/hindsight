@@ -258,6 +258,25 @@ fn a_slash_at_the_end() {
     system.open(ROOT, "other/", DIRECTORY, READ, 0).unwrap();
 }
 
+/// Windows does not distinguish capital letters, most other systems do.
+#[test]
+fn a_renamed_directory_stays_open_under_another_spelling() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::create_dir_all(folder.path().join("Data/Sub")).unwrap();
+    fs::create_dir(folder.path().join("Database")).unwrap();
+    let mut system = System::new(&[(folder.path(), "/")]);
+    let open = ["Data", "DATA/sub", "Database"].map(|path| system.open(ROOT, path, DIRECTORY, READ, 0));
+    if open[1] == Err(NOENT) {
+        return;
+    }
+    system.rename(ROOT, "data", "moved").unwrap();
+    for (directory, name) in open.into_iter().zip(["moved/a", "moved/Sub/b", "Database/c"]) {
+        let new = name.rsplit('/').next().unwrap();
+        system.at("path_create_directory", directory.unwrap(), new).unwrap();
+        assert!(folder.path().join(name).exists(), "{name}");
+    }
+}
+
 #[test]
 fn appending() {
     let folder = tempfile::tempdir().unwrap();

@@ -275,14 +275,24 @@ impl Files {
         }
         // A moved link could take the place of a directory that is open.
         from.metadata_without_link()?;
+        // One directory can have several names, for example with other capital
+        // letters on Windows. The system knows the one that counts. An open
+        // directory whose path leads through a link now is none of ours.
+        let source = from.host().canonicalize()?;
+        let is_moved = |place: &Place| {
+            place.root == from.root
+                && place.check().is_ok()
+                && place.host().canonicalize().is_ok_and(|path| path.starts_with(&source))
+        };
+        let places = self.open.iter_mut().flatten().filter_map(|file| match &mut file.item {
+            Item::Directory { place, .. } => Some(place),
+            _ => None,
+        });
+        let moved: Vec<_> = places.filter(|place| is_moved(place)).collect();
         std::fs::rename(from.host(), to.host())?;
-        for file in self.open.iter_mut().flatten() {
-            if let Item::Directory { place, .. } = &mut file.item
-                && place.root == from.root
-                && let Some(below) = place.names.strip_prefix(from.names.as_slice())
-            {
-                *place = Place { root: to.root.clone(), names: [&to.names, below].concat() };
-            }
+        for place in moved {
+            let below = place.names.get(from.names.len()..).unwrap_or_default();
+            *place = Place { root: to.root.clone(), names: [&to.names, below].concat() };
         }
         Ok(())
     }
