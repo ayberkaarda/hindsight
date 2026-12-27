@@ -70,8 +70,8 @@ fn few_lists<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result
     input.deserialize_seq(Lists(PhantomData))
 }
 
-/// Most tables or instances in a saved state.
-const MOST_LISTS: usize = 1_000;
+/// Most tables or instances in a saved state, and so in a store.
+pub(crate) const MOST_LISTS: usize = 1_000;
 
 /// A state that does not belong to the module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

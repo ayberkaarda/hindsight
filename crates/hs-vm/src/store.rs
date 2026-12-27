@@ -11,9 +11,10 @@ use crate::module::{
     Constant, ElementSegment, Export, ExternType, FuncType, GlobalType, MemoryType, Module, SegmentMode,
     TableType, ValType,
 };
+use crate::state::MOST_LISTS;
 
 /// Limits that never depend on the machine, so that a program behaves the same
-/// everywhere.
+/// everywhere. A store also has at most 1,000 instances and 1,000 tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     /// Largest size of all memories together, in pages of 64 KiB
@@ -212,6 +213,9 @@ impl Store {
     }
 
     fn new_table(&mut self, ty: TableType, value: u64) -> Result<u32, LinkError> {
+        if self.tables.len() >= MOST_LISTS {
+            return Err(LinkError::Limit("tables"));
+        }
         self.free_entries =
             self.free_entries.checked_sub(ty.initial).ok_or(LinkError::Limit("table entries"))?;
         self.tables.push(Table { entries: vec![value; ty.initial as usize], ty });
@@ -342,6 +346,12 @@ impl Store {
 
     /// Refuses a module before anything of it is created.
     fn check_limits(&self, module: &Module) -> Result<(), LinkError> {
+        if self.instances.len() >= MOST_LISTS {
+            return Err(LinkError::Limit("instances"));
+        }
+        if self.tables.len() + module.tables.len() > MOST_LISTS {
+            return Err(LinkError::Limit("tables"));
+        }
         if module.memory.is_some_and(|memory| memory.initial > self.free_pages) {
             return Err(LinkError::Limit("memory"));
         }
