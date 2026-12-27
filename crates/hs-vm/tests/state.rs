@@ -169,3 +169,13 @@ fn the_upper_half_of_a_slot() {
     }
     assert!(engine.compiled() > 0 || !Engine::is_supported());
 }
+
+#[test]
+fn a_memory_in_a_state_fits_its_type() {
+    let state = machine().state();
+    for (pages, fits) in [(1, true), (3, true), (4, false)] {
+        let mut changed = state.clone();
+        changed.memory_pages[0] = pages;
+        assert_eq!(machine().restore(&changed).is_ok(), fits, "{pages} pages");
+    }
+}

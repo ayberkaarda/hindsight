@@ -223,6 +223,14 @@ impl Machine {
                 && saved.iter().enumerate().all(|(index, saved)| saved.len() == own(index))
         };
         if !dropped(&state.dropped_elements, &|index| store.instances[index].dropped_elements.len())
+        let mut memories = store.memories.iter().zip(&state.memory_pages);
+        let mut tables = store.tables.iter().zip(&state.tables);
+        if memories.any(|(memory, pages)| *pages > memory.most_pages())
+            || tables
+                .any(|(table, saved)| table.ty.maximum.is_some_and(|most| saved.len() as u64 > most.into()))
+        {
+            return Err("size of memories or tables");
+        }
             || !dropped(&state.dropped_data, &|index| store.instances[index].dropped_data.len())
         {
             return Err("number of segments");
