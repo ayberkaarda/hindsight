@@ -301,3 +301,25 @@ fn a_memory_never_has_more_than_65536_pages() {
     let ty = MemoryType { initial: 65_537, maximum: None };
     assert_eq!(store.add_memory(ty), Err(LinkError::Limit("memory")));
 }
+
+#[test]
+fn the_size_of_a_file_does_not_hide_the_missing_feature() {
+    // A load with the number of a memory
+    let mut bytes = with_code(&[0x41, 0, 0x28, 0x42, 0, 0, 0x1a, 0x0b]);
+    // memory.size with a long zero
+    let mut other = with_code(&[0x3f, 0x80, 0, 0x1a, 0x0b]);
+    for bytes in [&mut bytes, &mut other] {
+        for _ in 0..2 {
+            let Err(ModuleError::Unsupported { feature, .. }) = Module::new(bytes) else {
+                panic!("accepted");
+            };
+            assert_eq!(feature, "multi memory", "{} bytes", bytes.len());
+            // A custom section of 300,000 bytes with an empty name
+            bytes.extend([0, 0xe0, 0xa7, 0x12]);
+            bytes.extend(vec![0; 300_000]);
+        }
+    }
+    let two = "(module (memory 1) (memory 1) (func (return_call 0)))";
+    let error = Module::new(&wat::parse_str(two).unwrap()).unwrap_err();
+    assert!(matches!(error, ModuleError::Unsupported { .. }), "{error}");
+}
