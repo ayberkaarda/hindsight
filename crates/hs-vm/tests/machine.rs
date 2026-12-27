@@ -256,3 +256,32 @@ fn too_many_tables_are_refused() {
     let Err(ModuleError::Unsupported { feature, .. }) = Module::new(&tables(101)) else { panic!("accepted") };
     assert_eq!(feature, "more than 100 tables");
 }
+
+/// A segment is dropped after it was written. If that fails, a function that
+/// is already in a shared table can still use it.
+#[test]
+fn a_segment_that_does_not_fit_stays_usable() {
+    let data = "(module (import \"host\" \"table\" (table 2 funcref)) (memory 1)
+        (elem (i32.const 0) $f)
+        (data (i32.const 65535) \"abc\")
+        (func $f (result i32) (memory.init 0 (i32.const 0) (i32.const 0) (i32.const 3))
+            (i32.load8_u (i32.const 2))))";
+    let elements = "(module (import \"host\" \"table\" (table 2 funcref))
+        (elem (i32.const 0) $f)
+        (elem (i32.const 1) $f $f)
+        (func $f (result i32) (table.init 1 (i32.const 0) (i32.const 0) (i32.const 2)) (i32.const 99)))";
+    for (text, trap) in [(data, Trap::MemoryOutOfBounds), (elements, Trap::TableOutOfBounds)] {
+        let mut store = Store::new(Limits::default());
+        let ty = TableType { element: ValType::FuncRef, initial: 2, maximum: None };
+        let table = store.add_table(ty).unwrap();
+        assert_eq!(store.instantiate(&module(text), &[table]), Err(LinkError::Trap(trap)));
+        let user = "(module (import \"host\" \"table\" (table 2 funcref))
+            (func (export \"f\") (result i32) (call_indirect (result i32) (i32.const 0))))";
+        let user = store.instantiate(&module(user), &[table]).unwrap();
+        let Some(Extern::Func(func)) = store.export(user, "f") else { panic!("no function") };
+        let mut machine = Machine::new(store);
+        machine.call(func, &[]).unwrap();
+        assert_eq!(machine.run(u64::MAX), Exit::Finished, "{text}");
+        assert_eq!(machine.results(1), [99]);
+    }
+}

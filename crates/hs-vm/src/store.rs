@@ -343,7 +343,6 @@ impl Store {
             if let SegmentMode::Active { target, offset } = segment.mode {
                 let start = self.evaluate(&self.instances[number], offset) as u32 as usize;
                 let instance = &mut self.instances[number];
-                instance.dropped_elements[index] = true;
                 let items = &instance.elements[index];
                 let table = &mut self.tables[instance.tables[target as usize] as usize];
                 table
@@ -359,7 +358,6 @@ impl Store {
             if let SegmentMode::Active { offset, .. } = segment.mode {
                 let start = self.evaluate(&self.instances[number], offset) as u32;
                 let instance = &mut self.instances[number];
-                instance.dropped_data[index] = true;
                 let memory = instance.memory.ok_or(Trap::MemoryOutOfBounds)?;
                 self.memories[memory as usize].write(start, &segment.bytes)?;
             }
@@ -376,6 +374,9 @@ impl Store {
     }
 
     fn fits(&self, instance: &Instance, wanted: ExternType, given: Extern) -> bool {
+                // Only now: a function in a shared table can still use the
+                // segment if it did not fit.
+                instance.dropped_elements[index] = true;
         match (wanted, given) {
             (ExternType::Func(ty), Extern::Func(address)) => {
                 self.funcs.get(address as usize).is_some_and(|func| func.ty == instance.types[ty as usize])
@@ -387,6 +388,7 @@ impl Store {
                 })
             }
             (ExternType::Memory(ty), Extern::Memory(address)) => {
+                instance.dropped_data[index] = true;
                 self.memories.get(address as usize).is_some_and(|memory| {
                     let given = memory.ty();
                     within(given.initial, given.maximum, ty.initial, ty.maximum)
