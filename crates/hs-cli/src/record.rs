@@ -81,6 +81,7 @@ pub(crate) fn record(options: Record) -> Result<(), CliError> {
         arguments: meta.arguments.clone(),
         environment: meta.environment.clone(),
         directories: options.directories,
+        stop: Some(&STOP),
         ..Config::new(&name)
     };
     let module = Arc::new(Module::new(&bytes)?);

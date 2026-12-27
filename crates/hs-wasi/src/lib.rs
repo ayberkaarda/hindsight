@@ -11,6 +11,7 @@ mod path;
 
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use hs_record::{Guest, Host, ReplayedCall, Reply};
@@ -39,6 +40,8 @@ pub struct Config {
     pub errors: Box<dyn Write>,
     /// For the three streams above, whether they are a terminal
     pub terminals: [bool; 3],
+    /// Ends the waiting of the program when it becomes `true`
+    pub stop: Option<&'static AtomicBool>,
 }
 
 impl Config {
@@ -50,6 +53,7 @@ impl Config {
             arguments: vec![name.to_owned()],
             environment: Vec::new(),
             directories: Vec::new(),
+            stop: None,
             terminals: [io::stdin().is_terminal(), io::stdout().is_terminal(), io::stderr().is_terminal()],
             input: Box::new(io::stdin()),
             output: Box::new(io::stdout()),
@@ -97,6 +101,7 @@ pub struct Wasi {
     environment: Vec<Vec<u8>>,
     files: Files,
     started: Instant,
+    stop: Option<&'static AtomicBool>,
 }
 
 impl fmt::Debug for Wasi {
@@ -148,6 +153,7 @@ impl Wasi {
                 config.directories,
             )?,
             started: Instant::now(),
+            stop: config.stop,
         })
     }
 }

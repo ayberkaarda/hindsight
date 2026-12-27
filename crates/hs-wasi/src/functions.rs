@@ -2,7 +2,8 @@
 
 use std::fs;
 use std::io::{Seek, SeekFrom};
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant, SystemTime};
 
 use hs_record::{Guest, LARGEST_WRITE, Reply};
 use hs_vm::{FuncType, ValType};
@@ -19,6 +20,9 @@ pub(crate) const LARGEST_TRANSFER: usize = 16 << 20;
 /// Most buffers that one call fills. Each is a separate write in the recording,
 /// which has a limit for them.
 const MOST_BUFFERS: usize = 1 << 16;
+
+/// A waiting program looks this often whether the recording is stopped.
+const LONGEST_SLEEP: Duration = Duration::from_millis(50);
 
 macro_rules! functions {
     ($($function:ident $name:literal $params:literal;)*) => {
@@ -380,6 +384,21 @@ impl Wasi {
         Ok(())
     }
 
+    /// Waits, and ends with an error if the recording is stopped.
+    fn wait(&self, time: Duration) -> Result<(), Errno> {
+        let start = Instant::now();
+        loop {
+            if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return Err(Errno::INTR);
+            }
+            let left = time.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(LONGEST_SLEEP));
+        }
+    }
+
     /// Waits for the first of several times. Files are always ready.
     fn poll(
         &mut self,
@@ -415,7 +434,7 @@ impl Wasi {
             }
         }
         let wait = if ready.is_empty() { clocks.iter().map(|clock| clock.1).min().unwrap_or(0) } else { 0 };
-        std::thread::sleep(Duration::from_nanos(wait));
+        self.wait(Duration::from_nanos(wait))?;
         ready.extend(clocks.into_iter().filter(|(_, left)| *left <= wait).map(|(user, _)| (user, 0, 0)));
         // The program asks again for the others.
         ready.truncate(MOST_BUFFERS);

@@ -4,6 +4,8 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use hs_record::{Guest, Host, Reply};
 use hs_vm::{Extern, Limits, MemoryType, Module, Store};
@@ -30,6 +32,7 @@ const IMPORTS: [(&str, &str); 17] = [
 ];
 
 const FAULT: u16 = 21;
+const INTR: u16 = 27;
 const INVAL: u16 = 28;
 const ISDIR: u16 = 31;
 const LOOP: u16 = 32;
@@ -59,6 +62,13 @@ struct System {
 
 impl System {
     fn new(directories: &[(&Path, &str)]) -> Self {
+        let directories = directories
+            .iter()
+            .map(|(host, guest)| Directory { host: host.into(), guest: (*guest).to_owned() });
+        Self::with(Config { directories: directories.collect(), ..Config::new("test") })
+    }
+
+    fn with(config: Config) -> Self {
         let imports: String = IMPORTS
             .iter()
             .map(|(name, params)| {
@@ -66,15 +76,11 @@ impl System {
             })
             .collect();
         let module = Module::new(&wat::parse_str(format!("(module {imports})")).unwrap()).unwrap();
-        let directories = directories
-            .iter()
-            .map(|(host, guest)| Directory { host: host.into(), guest: (*guest).to_owned() });
         let config = Config {
-            directories: directories.collect(),
             input: Box::new(std::io::empty()),
             output: Box::new(std::io::sink()),
             errors: Box::new(std::io::sink()),
-            ..Config::new("test")
+            ..config
         };
         let mut store = Store::new(Limits::default());
         let memory = store.add_memory(MemoryType { initial: 1100, maximum: None }).unwrap();
@@ -377,8 +383,27 @@ fn waiting_ends_with_the_first_clock() {
         one[24..32].copy_from_slice(&(milliseconds * 1_000_000).to_le_bytes());
     }
     system.put(LIST, &asked);
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     system.call("poll_oneoff", &[LIST, BUFFER, 2, RESULT]).unwrap();
     assert!((5..4_000).contains(&start.elapsed().as_millis()));
     assert_eq!((system.result(), system.bytes(BUFFER, 8)), (1, &9_u64.to_le_bytes()[..]));
+}
+
+#[test]
+fn waiting_ends_with_the_recording() {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let mut system = System::with(Config { stop: Some(&STOP), ..Config::new("test") });
+    let mut one = [0; 48];
+    one[16] = 1;
+    one[24..32].copy_from_slice(&60_000_000_000_u64.to_le_bytes());
+    system.put(LIST, &one);
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            STOP.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(system.call("poll_oneoff", &[LIST, BUFFER, 1, RESULT]), Err(INTR));
+    });
+    assert!((100..20_000).contains(&start.elapsed().as_millis()));
 }
