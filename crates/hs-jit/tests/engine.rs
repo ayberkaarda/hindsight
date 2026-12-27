@@ -57,6 +57,43 @@ fn a_run_stops_at_every_tick() {
     }
 }
 
+/// The value can be in a register for numbers, in one for floats, or only in
+/// its slot.
+#[test]
+fn a_local_that_is_written_to_itself() {
+    let module = module(
+        r#"(module (memory 1) (func (export "f") (param $n i32) (result i32) (local $f f32) (local $d f64) (local $l i64)
+        (local.set $n (local.get $n))
+        (loop $next
+            (local.set $f (f32.add (local.get $f) (f32.const 1.5)))
+            (local.set $f (local.get $f))
+            (local.set $d (f64.sub (local.get $d) (f64.const 2.5)))
+            (f64.store (i32.const 8) (local.tee $d (local.get $d)))
+            (local.set $d (local.get $d))
+            (local.set $l (i64.sub (local.get $l) (i64.const 1)))
+            (local.set $l (local.tee $l (local.get $l)))
+            (local.set $f (local.get $f))
+            (br_if $next (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+        (i32.sub (i32.trunc_f32_s (local.get $f)) (i32.wrap_i64 (local.get $l)))))"#,
+    );
+    let mut engine = Engine::new(&module);
+    let mut slow = started(&module, &[4], Limits::default());
+    let mut tick = 0;
+    loop {
+        let mut fast = started(&module, &[4], Limits::default());
+        let exit = slow.run(tick);
+        assert_eq!(engine.run(&mut fast, tick), exit, "tick {tick}");
+        assert_eq!(fast.state(), slow.state(), "tick {tick}");
+        if exit == Exit::Finished {
+            break;
+        }
+        tick += 1;
+    }
+    // 2 before the loop, 15 in each round, 4 after it
+    assert_eq!((slow.results(1), slow.tick()), (&[10][..], 2 + 4 * 15 + 4));
+    assert!(engine.compiled() > 0 || !Engine::is_supported());
+}
+
 #[test]
 fn a_trap_is_the_same() {
     let module = module(MIXED);
