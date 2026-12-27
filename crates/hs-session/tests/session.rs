@@ -533,3 +533,24 @@ fn backwards_from_the_end_of_a_program_that_returned() {
     assert!(line < end && into < end);
     assert_eq!(place(&session, &mut timeline, into).0, "main");
 }
+
+/// Before the first instruction of a function its slots hold what an earlier
+/// call left there, and a snapshot does not keep that.
+#[test]
+fn a_function_that_begins_has_no_operands() {
+    let text = r#"(module (memory (export "memory") 1)
+        (func $size (drop (memory.size)))
+        (func (export "_start") (call $size) (call $size)))"#;
+    let cancel = Cancel::default();
+    let session = session(&wat::parse_str(text).unwrap(), Sources::default(), Vec::new());
+    let mut timeline = Timeline::new(session.recording());
+    let mut slots = Vec::new();
+    for tick in 0..session.recording().end() {
+        let view = session.internals(&mut timeline, tick, 0, &cancel).unwrap();
+        if view.function.contains("size") {
+            slots.push(view.slots.iter().map(|slot| slot.text.clone()).collect::<Vec<_>>());
+        }
+    }
+    let call = [vec![], vec!["0x0".to_owned()], vec!["0x1".to_owned()]];
+    assert_eq!(slots, [call.clone(), call].concat());
+}

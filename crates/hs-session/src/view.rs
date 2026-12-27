@@ -408,7 +408,8 @@ pub struct InternalsView {
     pub code: Vec<CodeView>,
     /// Number of internal instructions of the whole function
     pub length: u32,
-    /// The slots of the function: parameters, locals and operands
+    /// The slots of the function: parameters, locals and operands. Before its
+    /// first instruction it has only parameters.
     pub slots: Vec<SlotView>,
     /// Whether this processor can run compiled code
     pub compiled: bool,

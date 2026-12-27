@@ -73,7 +73,9 @@ impl Session {
                     text,
                 })
                 .collect();
-            if position.locals.len() == found.local_types().count() {
+            // The first instruction of a function sets its slots to zero. Before
+            // it they hold what depends on the way to this tick.
+            if position.pc != found.code.start {
                 let operands = position.locals.len() as u32..u32::from(found.slots.min(MOST_SLOTS));
                 let values = operands.filter_map(|slot| program.machine.stack_slot(position.base + slot));
                 slots.extend(
