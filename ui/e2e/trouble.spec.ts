@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import type { Overview } from "../src/bindings/Overview.ts";
 import type { SourceView } from "../src/bindings/SourceView.ts";
 import type { StateView } from "../src/bindings/StateView.ts";
 import type { VariableView } from "../src/bindings/VariableView.ts";
@@ -178,6 +179,18 @@ test("keys without a use on the first page stay with the browser", async ({ page
   await page.getByRole("button", { name: "Go to the crash" }).click();
   await expect(tick(page)).toBeVisible();
   expect(await taken("F5")).toBe(true);
+});
+
+test("a long name of the program fits a phone", async ({ page, serve }) => {
+  await change<Overview>(page, "recording", (overview) => ({ ...overview, name: `${"name".repeat(25)}.wasm` }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(await serve("demo"));
+  const excess = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  await expect(title(page)).toHaveText(/find\(\)/);
+  expect(await excess()).toBe(0);
+  await page.getByRole("button", { name: "Go to the crash" }).click();
+  await expect(title(page)).toHaveText(/^Trap in find/);
+  expect(await excess()).toBe(0);
 });
 
 test("the first page tells what failed and tries again", async ({ page, serve }) => {
