@@ -292,6 +292,36 @@ fn unusual_requests() {
     assert_eq!(system.call("poll_oneoff", &[LIST, BUFFER, 0, RESULT]), Err(INVAL));
 }
 
+/// A recording has a limit for the separate writes of one call.
+#[test]
+fn many_small_buffers() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("file"), vec![7; 200_000]).unwrap();
+    let mut system = System::new(&[(folder.path(), "/")]);
+    let file = system.open(ROOT, "file", 0, READ, 0).unwrap();
+    // Empty buffers do not count: a result of 0 would be the end of the file.
+    let (list, start, count) = (1 << 20, 8 << 20, 200_000_u32);
+    let buffers = (0..count).flat_map(|index| [start, 0, start + index, 1]);
+    system.put(list, &buffers.flat_map(u32::to_le_bytes).collect::<Vec<_>>());
+    let mut all = 0;
+    for _ in 0..3 {
+        system.call("fd_read", &[file, list, 2 * u64::from(count), RESULT]).unwrap();
+        assert_eq!(system.result(), 65_536);
+        all += system.result();
+    }
+    system.call("fd_read", &[file, list, 2 * u64::from(count), RESULT]).unwrap();
+    assert_eq!(all + system.result(), 200_000);
+    assert!(system.bytes(u64::from(start), 65_536).iter().all(|byte| *byte == 7));
+    assert_eq!(system.bytes(u64::from(start), 65_537)[65_536], 0);
+
+    // The same for events: file 0 is always ready.
+    let mut one = [0; 48];
+    one[8] = 1;
+    system.put(list, &one.repeat(100_000));
+    system.call("poll_oneoff", &[list, u64::from(start), 100_000, RESULT]).unwrap();
+    assert_eq!(system.result(), 65_536);
+}
+
 #[test]
 fn waiting_ends_with_the_first_clock() {
     let mut system = System::new(&[]);
