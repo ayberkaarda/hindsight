@@ -76,8 +76,18 @@ pub fn instructions(module: &Module, ranges: &[Range<u32>]) -> Vec<u32> {
         let Some(function) = functions.get(next).filter(|function| function.body.contains(&start)) else {
             continue;
         };
+        // The instructions of a function are in the order of their addresses.
+        let (mut first, mut end) = (function.code.start, function.code.end);
+        while first < end {
+            let middle = first + (end - first) / 2;
+            if address(module, middle).is_some_and(|address| address < range.start) {
+                first = middle + 1;
+            } else {
+                end = middle;
+            }
+        }
         let inside = |pc: &u32| address(module, *pc).is_some_and(|address| range.contains(&address));
-        all.extend(function.code.clone().find(inside));
+        all.extend(Some(first).filter(|pc| function.code.contains(pc)).filter(inside));
     }
     all.sort_unstable();
     all.dedup();
@@ -267,6 +277,24 @@ mod tests {
         ] {
             assert_eq!(at_call(&body, all), expected, "{body}");
         }
+    }
+
+    #[test]
+    fn the_first_instruction_of_many_ranges() {
+        let set = "(local.set 0 (i32.const 5))";
+        let text = format!("(module (func (param i32) {0}) (func (param i32) {0}))", set.repeat(60_000));
+        let module = Module::new(&wat::parse_str(text).unwrap()).unwrap();
+        let all: Vec<_> = module.functions().iter().flat_map(|function| function.code.clone()).collect();
+        let start = std::time::Instant::now();
+        let addresses = all.iter().map(|pc| address(&module, *pc).unwrap());
+        let found = instructions(&module, &addresses.map(|at| at..at + 1).collect::<Vec<_>>());
+        assert!(start.elapsed().as_secs() < 20, "it took {:?}", start.elapsed());
+        // Of several instructions at one address only the first one counts.
+        let first = |pc: &u32| *pc == 0 || address(&module, *pc) != address(&module, *pc - 1);
+        assert_eq!(found, all.into_iter().filter(first).collect::<Vec<_>>());
+        // A range between two instructions has none.
+        let last = address(&module, found[found.len() - 1]).unwrap();
+        assert!(instructions(&module, std::slice::from_ref(&(last + 1..last + 2))).is_empty());
     }
 
     #[test]
