@@ -154,14 +154,17 @@ fn serve(options: Serve) -> Result<(), CliError> {
     let sources = if options.sources.is_empty() { vec![PathBuf::from(".")] } else { options.sources };
     let runtime =
         tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(CliError::Runtime)?;
-    runtime.block_on(async {
+    let result = runtime.block_on(async {
         let server = Server::bind(options.port, options.recording, Sources::new(sources)).await?;
         let mut out = io::stdout().lock();
         writeln!(out, "{}", server.url()).and_then(|()| out.flush()).map_err(CliError::Output)?;
         eprintln!("Open this address in a browser. Press Ctrl+C to stop.");
         server.run(interrupted()).await?;
         Ok(())
-    })
+    });
+    // A file that is still being opened must not delay the end.
+    runtime.shutdown_background();
+    result
 }
 
 async fn interrupted() {

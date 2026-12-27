@@ -15,6 +15,7 @@ use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::http::{HeaderName, HeaderValue, header};
@@ -29,6 +30,9 @@ pub use error::{ApiError, ErrorCode};
 pub use token::Token;
 
 use worker::Worker;
+
+/// How long the server waits for open connections when it stops
+const PATIENCE: Duration = Duration::from_secs(1);
 
 /// Why the server could not start or had to stop.
 #[derive(Debug, thiserror::Error)]
@@ -118,7 +122,8 @@ impl Server {
         format!("http://{}/#token={}", self.shared.address, self.shared.token.as_str())
     }
 
-    /// Answers requests until `stop` completes.
+    /// Answers requests until `stop` completes. Then it soon returns, also if a
+    /// client keeps its connection open.
     ///
     /// # Errors
     ///
@@ -126,14 +131,21 @@ impl Server {
     pub async fn run(self, stop: impl Future<Output = ()> + Send + 'static) -> Result<(), ServerError> {
         tracing::debug!(address = %self.shared.address, "serving");
         let shared = Arc::clone(&self.shared);
+        let mut stopping = self.shared.stopping.subscribe();
         let stop = async move {
             stop.await;
             shared.stopping.send_replace(true);
         };
-        axum::serve(self.listener, router(self.shared))
-            .with_graceful_shutdown(stop)
-            .await
-            .map_err(ServerError::Serve)
+        let finished = axum::serve(self.listener, router(self.shared)).with_graceful_shutdown(stop);
+        // Someone who never sends the rest of a request would keep it waiting.
+        let late = async {
+            drop(stopping.wait_for(|stopping| *stopping).await);
+            tokio::time::sleep(PATIENCE).await;
+        };
+        tokio::select! {
+            result = finished.into_future() => result.map_err(ServerError::Serve),
+            () = late => Ok(()),
+        }
     }
 }
 

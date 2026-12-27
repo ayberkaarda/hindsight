@@ -1,5 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -10,7 +11,7 @@ use tokio::sync::watch;
 
 use crate::api::Running;
 use crate::worker::Worker;
-use crate::{ErrorCode, Shared, Token, open, router};
+use crate::{ErrorCode, Server, Shared, Token, open, router};
 
 const HOST: &str = "127.0.0.1:4000";
 
@@ -311,4 +312,20 @@ async fn a_worker_survives_a_mistake() {
         session.state(timeline, 3, cancel)
     };
     assert_eq!(worker.run(hs_query::Cancel::default(), work).await.unwrap().tick, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn half_a_request_does_not_keep_the_server_running() {
+    use std::io::Write;
+
+    let server = Server::bind(0, None, Sources::default()).await.unwrap();
+    let mut client = std::net::TcpStream::connect(server.shared.address).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(server.run(async { drop(stopped.await) }));
+    client.write_all(b"GET / HTTP/1.1\r\nHost: 127").unwrap();
+    // The server must have accepted the connection.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    stop.send(()).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), running).await;
+    result.expect("the server waits for the rest of the request").unwrap().unwrap();
 }
