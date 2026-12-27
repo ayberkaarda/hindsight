@@ -223,6 +223,10 @@ const MOST_LOCATIONS: usize = 10_000;
 /// Most steps of an expression. It can contain loops.
 const MOST_STEPS: u32 = 10_000;
 
+/// Most operations of an expression. Compilers use a few. Many variables can
+/// share a long one.
+const MOST_OPERATIONS: usize = 1_000;
+
 impl Symbols {
     /// Where the variable of an entry is stored, and why that can be
     /// wrong.
@@ -278,6 +282,10 @@ impl Symbols {
             }
         };
         let Some(expression) = expression else { return missing(Missing::OptimisedOut) };
+        let mut operations = expression.clone().operations(self.units[entry.unit].encoding());
+        if (0..=MOST_OPERATIONS).all(|_| matches!(operations.next(), Ok(Some(_)))) {
+            return missing(Missing::Unsupported);
+        }
         // A list of locations is exact.
         if whole && scope.is_some_and(|scope| scope.declared_later) {
             return missing(Missing::NotDeclared);

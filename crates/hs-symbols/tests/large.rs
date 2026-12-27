@@ -186,3 +186,22 @@ fn an_enumeration_with_many_names() {
         module(&[(".debug_info", with_length(&unit)), (".debug_abbrev", [FUNCTION, kinds].concat())]);
     assert_eq!(values(&module, &[0xdb, 5]), ["x = N1499"]);
 }
+
+#[test]
+fn many_variables_share_a_long_expression() {
+    let mut unit = UNIT.to_vec();
+    let ty = place(&unit);
+    unit.extend([4, 4, 7]);
+    unit.extend(function());
+    unit.extend([&b"\x03x\0\0\0\0\0"[..], &ty].concat().repeat(9_000));
+    unit.extend([0, 0]);
+    // An address and then operations that do nothing
+    let expression = [&[3, 0, 0, 0, 0][..], &[0x96; 60_000]].concat();
+    let list = [&[0, 0, 0, 0, 41, 0, 0, 0][..], &60_005_u16.to_le_bytes(), &expression, &[0; 8]].concat();
+    let kinds = b"\x03\x34\0\x03\x08\x02\x17\x49\x13\0\0\x04\x24\0\x0b\x0b\x3e\x0b\0\0\0";
+    read(&module(&[
+        (".debug_info", with_length(&unit)),
+        (".debug_abbrev", [FUNCTION, kinds].concat()),
+        (".debug_loc", list),
+    ]));
+}
