@@ -155,4 +155,4 @@ export const jumpShape = z.object({
   skipped: count,
 }) satisfies z.ZodType<JumpView>;
 
-export const progressShape = z.object({ done: count, total: count }) satisfies z.ZodType<Progress>;
+export const progressShape = z.object({ done: count, total: count, waiting: flag }) satisfies z.ZodType<Progress>;

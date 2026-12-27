@@ -20,6 +20,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::middleware;
+use hs_query::Keep;
 use hs_session::{Session, Sources, printable};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -29,7 +30,7 @@ pub use api::{Action, JumpRequest, Progress};
 pub use error::{ApiError, ErrorCode};
 pub use token::Token;
 
-use worker::Worker;
+use worker::{Questions, Worker};
 
 /// How long the server waits for open connections when it stops
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -71,15 +72,14 @@ struct Opened {
     session: Arc<Session>,
     /// Shows states. A long question does not block it.
     views: Worker,
-    /// Answers questions.
-    questions: Worker,
+    questions: Questions,
 }
 
 impl Opened {
     fn new(session: Session) -> std::io::Result<Self> {
         let session = Arc::new(session);
-        let start = |name| Worker::start(name, Arc::clone(&session));
-        Ok(Self { views: start("views")?, questions: start("questions")?, session })
+        let views = Worker::start("views", Arc::clone(&session), Keep::default())?;
+        Ok(Self { views, questions: Questions::start(&session)?, session })
     }
 }
 

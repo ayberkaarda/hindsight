@@ -146,6 +146,7 @@
   "trap.stackExhausted": "too many nested calls",
   "query.title": "Query running.",
   "query.start": "Nothing is checked yet.",
+  "query.waiting": "It waits for the questions of other tabs.",
   "query.progress": "{done} of up to {total} {total:segment|segments} checked.",
   "query.cancel": "Cancel the query",
   "query.again": "Ask again",

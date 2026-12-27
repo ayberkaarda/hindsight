@@ -278,6 +278,47 @@ async fn a_dropped_request_ends_its_work() {
     assert!(done < total, "the search went on to its end");
 }
 
+/// Several tabs can ask at the same time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_question_does_not_block_a_short_one() {
+    let (_folder, shared) = with_recording(100_000_000).await;
+    assert_eq!(json(&shared, "/api/recording", None).await.0, StatusCode::OK);
+    // As above, only the second address is ever written.
+    let ask = |id: &str, address: u32| {
+        let shared = Arc::clone(&shared);
+        let body = format!(
+            r#"{{"id":"{id}","tick":1,"action":{{"kind":"ask","direction":"forward",
+                "subject":{{"kind":"memory","start":{address},"length":1}}}}}}"#
+        );
+        tokio::spawn(async move { json(&shared, "/api/jump", Some(&body)).await })
+    };
+    let begun = async |id: &str| {
+        while json(&shared, &format!("/api/progress/{id}"), None).await.1["total"] == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let first = ask("first", 80);
+    begun("first").await;
+    let (status, jump) = ask("short", 64).await.unwrap();
+    assert_eq!((status, &jump["reached"]), (StatusCode::OK, &"found".into()));
+    assert!(!first.is_finished(), "the short question waited for the long one");
+
+    // There is no third thread, so the next one waits and says so.
+    let second = ask("second", 80);
+    begun("second").await;
+    let third = ask("third", 64);
+    let waiting =
+        async |id: &str| json(&shared, &format!("/api/progress/{id}"), None).await.1["waiting"].clone();
+    while shared.running.get("third").is_none() {
+        assert!(!first.is_finished(), "the question was too fast for this test");
+        tokio::task::yield_now().await;
+    }
+    assert_eq!((waiting("first").await, waiting("third").await), (false.into(), true.into()));
+    first.abort();
+    assert_eq!(third.await.unwrap().1["reached"], "found");
+    second.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_stops_gives_up_its_work() {
     let (_folder, shared) = with_recording(100_000_000).await;
@@ -304,7 +345,7 @@ async fn a_server_that_stops_gives_up_its_work() {
 async fn a_worker_survives_a_mistake() {
     let (folder, _shared) = with_recording(10).await;
     let session = Session::open(&folder.path().join("count.hsr"), &Sources::default()).unwrap();
-    let worker = Worker::start("test", Arc::new(session)).unwrap();
+    let worker = Worker::start("test", Arc::new(session), hs_query::Keep::default()).unwrap();
     let result =
         worker.run(hs_query::Cancel::default(), |_, _, _| -> Result<(), _> { panic!("a mistake") }).await;
     assert_eq!(result.unwrap_err().code, ErrorCode::Internal);

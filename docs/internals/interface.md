@@ -17,9 +17,9 @@
 | `GET /api/source/{file}` | The text of a source file and its lines with code |
 | `GET /api/profile` | Depth of the calls and number of events for equally long parts of the run |
 | `POST /api/jump` | The end of a step or a run, or the write that was asked for |
-| `GET /api/progress/{id}` | How many segments a question has finished |
+| `GET /api/progress/{id}` | How many segments a question has finished, or that it waits for others |
 
-Two threads each own a position in the recording. One serves the views; its next tick is usually near the last one, so it answers in milliseconds. The other one answers questions, which can take a second. When the browser closes a connection, the handler is dropped and sets a flag that all loops look at.
+Every thread that works owns a position in the recording. One serves the views; its next tick is usually near the last one, so it answers in milliseconds. Another one answers questions, which can take seconds. While it is busy, a second one answers the short questions of other tabs. It keeps no states of earlier questions, and it exists only if the program has at most 200 MB of memory, because each question can replay four segments at once. If no thread is free, the question waits and the interface says so. When the browser closes a connection, the handler is dropped and sets a flag that all loops look at.
 
 [ADR 0005](../adr/0005-local-web-ui.md) explains the token and the other checks.
 

@@ -61,12 +61,14 @@ function headline(
 
 function QueryBanner({ query: { progress } }: { query: Query }) {
   const { t } = useText();
+  const { total, waiting } = progress;
   const debug = useDebugger();
   const leaving = useLeaving<HTMLDivElement>();
   return (
     <div ref={leaving} className="banner bg-now-ground">
       <p className="flex-[1_1_300px]" role="status">
-        <b>{t("query.title")}</b> {progress.total > 0 ? t("query.progress", { ...progress }) : t("query.start")}
+        <b>{t("query.title")}</b> {" "}
+        {waiting ? t("query.waiting") : total > 0 ? t("query.progress", { done: progress.done, total }) : t("query.start")}
       </p>
       <button
         type="button"

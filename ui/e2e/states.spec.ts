@@ -76,7 +76,7 @@ const scenes: Scene[] = [
     prepare: async (page, texts) => {
       await toCrash(page, texts);
       await page.route("**/api/jump", () => undefined);
-      await page.route("**/api/progress/*", (route) => route.fulfill({ json: { done: 7, total: 17 } }));
+      await page.route("**/api/progress/*", (route) => route.fulfill({ json: { done: 7, total: 17, waiting: false } }));
       await page.keyboard.press("w");
       await expect(page.getByText(texts["query.title"]).first()).toBeVisible();
       await expectAccessible(page);
