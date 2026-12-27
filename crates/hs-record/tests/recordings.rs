@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hs_record::{
-    Guest, Host, Meta, Mismatch, OpenError, Options, Outcome, Recording, Replay, ReplayError, Reply, Spacing,
-    Summary, record, verify,
+    Guest, Host, Meta, Mismatch, OpenError, Options, Outcome, RecordError, Recording, Replay, ReplayError,
+    Reply, Spacing, Summary, record, verify,
 };
 use hs_vm::{Limits, Probe, Step, Trap};
 
@@ -475,6 +475,52 @@ fn small_files_cannot_use_much_memory() {
         fs::write(&recorded.path, with_chunk(&bytes, &borders, chunk, &zeros)).unwrap();
         assert!(verify(&Recording::open(&recorded.path).unwrap()).is_err());
     }
+}
+
+/// A byte can become a much larger item of a list.
+#[test]
+fn lists_have_a_limit() {
+    fn number(mut value: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while value > 127 {
+            bytes.push(value as u8 | 128);
+            value >>= 7;
+        }
+        bytes.push(value as u8);
+        bytes
+    }
+
+    let recorded = recorded("lists", &rounds(""), CLOSE);
+    let bytes = fs::read(&recorded.path).unwrap();
+    let borders = borders(&bytes);
+    let opened = |chunk: usize, content: &[u8]| {
+        fs::write(&recorded.path, with_chunk(&bytes, &borders, chunk, content)).unwrap();
+        Recording::open(&recorded.path)
+    };
+    let count = 2_000_000;
+    let many = [number(count), vec![0; count]].concat();
+    let twice = [number(count), vec![0; 2 * count]].concat();
+    let limits = postcard::to_stdvec(&meta().limits).unwrap();
+    // Name, arguments, environment and directories
+    for lists in [[&many[..], &[0], &[0]], [&[0], &twice, &[0]], [&[0], &[0], &many]] {
+        assert!(opened(0, &[&[0][..], &lists.concat(), &limits].concat()).is_err());
+    }
+    // Tick, import, results, places and bytes of an event
+    for lists in [[&many[..], &[0]], [&[0], &twice]] {
+        let event = [&[0, 0][..], &lists.concat(), &[0]].concat();
+        let recording = opened(2, &zstd::encode_all(&event[..], 1).unwrap()).unwrap();
+        let error = Replay::new(&recording).advance(recording.end()).unwrap_err();
+        assert!(matches!(error, ReplayError::Read(_)), "{error:?}");
+    }
+    // Start, end, events, sizes and written pages of a segment
+    let recording = opened(4, &[&[0, 1, 0, 0][..], &many, &[0], &[0; 32]].concat()).unwrap();
+    assert_eq!(recording.damage().unwrap().reason, "a part cannot be decoded");
+
+    // The recorder does not write what cannot be read.
+    let module = wat::parse_str(rounds("")).unwrap();
+    let meta = Meta { arguments: vec![String::new(); count], ..meta() };
+    let result = record(&module, &meta, &mut Numbers::default(), std::io::sink(), Options::default());
+    assert!(matches!(result, Err(RecordError::Texts)));
 }
 
 /// A file with correct checksums that tells something wrong.
